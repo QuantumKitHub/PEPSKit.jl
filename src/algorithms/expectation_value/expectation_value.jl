@@ -15,8 +15,9 @@ function MPSKit.expectation_value(
         allocator = scheduler_allocator(bra)
     ) where {S <: InfiniteState}
     checklattice(bra, O, ket)
-    term_vals = dtmap(collect(O.terms)) do (inds, operator)  # OhMyThreads can't iterate over O.terms directly
-        return local_expectation_value(inds, bra, operator, ket, env, allocator)
+    term_vals = dtmap(collect(O.terms)) do (inds, operator)
+        T = promote_type(scalartype(operator), scalartype(bra), scalartype(ket), scalartype(env))
+        return local_expectation_value(inds, bra, operator, ket, env, allocator)::T
     end
     return sum(term_vals)
 end
@@ -27,8 +28,9 @@ function MPSKit.expectation_value(
         allocator = scheduler_allocator(state)
     )
     checklattice(state, O)
-    term_vals = dtmap(collect(O.terms)) do (inds, operator)  # OhMyThreads can't iterate over O.terms directly
-        return local_expectation_value(inds, state, operator, env, allocator)
+    term_vals = dtmap(collect(O.terms)) do (inds, operator)
+        T = promote_type(scalartype(operator), scalartype(state), scalartype(env))
+        return local_expectation_value(inds, state, operator, env, allocator)::T
     end
     return sum(term_vals)
 end
