@@ -1,14 +1,21 @@
 """
-    dtmap(args...; kwargs...)
+    dtmap(f, A::AbstractArray; scheduler = Defaults.scheduler[])
 
 Differentiable wrapper around [OhMyThreads.tmap].
 
 All calls of `dtmap` inside of PEPSKit use the threading scheduler stored inside
 `Defaults.scheduler` which can be modified using `set_scheduler!`.
 """
-dtmap(args...; scheduler = Defaults.scheduler[]) = tmap(args...; scheduler)
+function dtmap(f, A::AbstractArray; scheduler = Defaults.scheduler[])
+    T = Base.promote_op(f, eltype(A))
+    isconcretetype(T) || return tmap(f, A; scheduler)
+    return dtmap!!(f, similar(A, T), A; scheduler)
+end
 
-dtmap!!(args...; scheduler = Defaults.scheduler[]) = tmap!(args...; scheduler)
+function dtmap!!(f, dst::AbstractArray, A::AbstractArray; scheduler = Defaults.scheduler[])
+    tmap!(f, dst, A; scheduler)
+    return dst
+end
 
 """
     scheduler_allocator(x)
