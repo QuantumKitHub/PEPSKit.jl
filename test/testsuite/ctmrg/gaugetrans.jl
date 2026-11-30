@@ -4,7 +4,7 @@ using TensorKit
 using PEPSKit
 using Adapt
 using PEPSKit: random_dual!, eachcoordinate, NORTH
-using PEPSKit: @autoopt, _contract_site, absorb_left_right
+using PEPSKit: @autoopt, _contract_site, absorb_left_right, default_allocator, SerialScheduler
 
 ds = Dict(
     U1Irrep => U1Space(i => d for (i, d) in zip(-1:1, (1, 1, 2))),
@@ -96,6 +96,7 @@ function ctmrg_gaugetrans_stacked_env(AT)
         matrices = map(edge -> _random_gauge_matrix(space(edge, 1)), env.edges)
         gauge = adapt(AT, CTMRGEnvGaugeTransform(matrices))
         envg = gauge_transform(env, gauge)
-        @test _contract_site((1, 1), network, envg) ≈ _contract_site((1, 1), network, env)
+        allocator = default_allocator(network, SerialScheduler())
+        @test _contract_site((1, 1), network, envg, allocator) ≈ _contract_site((1, 1), network, env, allocator)
     end
 end

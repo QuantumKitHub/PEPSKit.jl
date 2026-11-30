@@ -42,13 +42,13 @@ function _gauge_transform_virtual_edge(edge::CTMRGEdgeTensor, X::MPSBondTensor, 
 end
 
 """
-    gauge_transform(env::CTMRGEnv, gauge::CTMRGEnvGaugeTransform, allocator = DefaultAllocator())
+    gauge_transform(env::CTMRGEnv, gauge::CTMRGEnvGaugeTransform, [allocator])
 
 Transform the boundary legs of the corners and edges of `env`, leaving its network-facing legs unchanged.
 Each boundary bond receives a matrix and its inverse, preserving contracted observables for general invertible gauges.
 This also supports environments with more than two network-facing legs per edge.
 """
-function gauge_transform(env::CTMRGEnv, gauge::CTMRGEnvGaugeTransform, allocator = DefaultAllocator())
+function gauge_transform(env::CTMRGEnv, gauge::CTMRGEnvGaugeTransform, allocator = scheduler_allocator(env))
     _check_gauge_size(gauge, size(env)[2:3])
     X, Xinv = gauge.matrices, gauge.inverses
     nr, nc = size(env)[2:3]
@@ -64,7 +64,7 @@ function gauge_transform(env::CTMRGEnv, gauge::CTMRGEnvGaugeTransform, allocator
 end
 
 """Apply a shared boundary gauge in all four directions of a C4v environment."""
-function gauge_transform(env::C4vCTMRGEnv, gauge::CTMRGEnvGaugeTransform, allocator = DefaultAllocator())
+function gauge_transform(env::C4vCTMRGEnv, gauge::CTMRGEnvGaugeTransform, allocator = scheduler_allocator(env))
     _check_gauge_size(gauge, size(env)[2:3])
     X, Xinv = gauge.matrices, gauge.inverses
     corners = map(env.corners) do C

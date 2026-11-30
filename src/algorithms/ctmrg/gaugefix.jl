@@ -21,7 +21,7 @@ The optional allocator supplies scratch space for the transfer and boundary cont
 """
 function gauge_fix(
         envfinal::AbstractCTMRGEnv{C, T}, envprev::AbstractCTMRGEnv{C, T}, alg::ScramblingEnvGauge,
-        allocator = DefaultAllocator(),
+        allocator = scheduler_allocator(envfinal),
     ) where {C, T}
     signs = compute_relative_phases(envfinal, envprev, alg, allocator)
     return fix_global_phases(gauge_transform(envfinal, signs, allocator), envprev)
@@ -41,7 +41,7 @@ end
 
 function compute_gauge_fix_gauge(
         envfinal::AbstractCTMRGEnv{C, T}, envprev::AbstractCTMRGEnv{C, T}, alg::ScramblingEnvGauge,
-        allocator = DefaultAllocator(),
+        allocator = scheduler_allocator(envfinal),
     ) where {C, T}
     signs = compute_relative_phases(envfinal, envprev, alg, allocator)
     corner_phases, edge_phases = compute_global_phases(
@@ -50,7 +50,7 @@ function compute_gauge_fix_gauge(
     return signs, corner_phases, edge_phases
 end
 
-function fix_phases(env::AbstractCTMRGEnv, signs::CTMRGEnvGaugeTransform, corner_phases, edge_phases, allocator = DefaultAllocator())
+function fix_phases(env::AbstractCTMRGEnv, signs::CTMRGEnvGaugeTransform, corner_phases, edge_phases, allocator = scheduler_allocator(env))
     env_fixed_relative = gauge_transform(env, signs, allocator)
     env_fixed_global = fix_global_phases(env_fixed_relative, corner_phases, edge_phases)
     return env_fixed_global
@@ -58,7 +58,7 @@ end
 
 function compute_relative_phases(
         envfinal::AbstractCTMRGEnv{C, T}, envprev::AbstractCTMRGEnv{C, T}, ::ScramblingEnvGauge,
-        allocator = DefaultAllocator(),
+        allocator = scheduler_allocator(envfinal),
     ) where {C, T}
     _check_gauge_fix_spaces(envfinal, envprev)
     # Julia 1.10 infers the gauge array with a comprehension.
@@ -84,7 +84,7 @@ end
 
 function compute_relative_phases(
         envfinal::C4vCTMRGEnv{C, T}, envprev::C4vCTMRGEnv{C, T}, ::ScramblingEnvGauge,
-        allocator = DefaultAllocator(),
+        allocator = scheduler_allocator(envfinal),
     ) where {C, T}
     _check_gauge_fix_spaces(envfinal, envprev)
     # "general" algorithm from https://arxiv.org/abs/2311.11894
@@ -101,8 +101,8 @@ end
 
 """Extract the relative unitary gauge from mixed-transfer fixed points with a shared random MPS."""
 function _scrambling_gauge_matrix(Tsprev, Tsfinal, M, eigsolve_alg, allocator)
-    ρprev = right_transfermatrix_fixedpoint(Tsprev, M, eigsolve_alg, initialize_right_fixedpoint(Tsprev, M), allocator)
-    ρfinal = right_transfermatrix_fixedpoint(Tsfinal, M, eigsolve_alg, initialize_right_fixedpoint(Tsfinal, M), allocator)
+    ρprev = right_transfermatrix_fixedpoint(Tsprev, M, eigsolve_alg; allocator)
+    ρfinal = right_transfermatrix_fixedpoint(Tsfinal, M, eigsolve_alg; allocator)
     Qprev, = left_orth!(ρprev; positive = true)
     Qfinal, = left_orth!(ρfinal; positive = true)
     return Qprev * Qfinal'
@@ -135,8 +135,8 @@ function initialize_right_fixedpoint(tops, bottoms)
 end
 function right_transfermatrix_fixedpoint(
         tops, bottoms, alg = Arnoldi(),
-        ρ0 = initialize_right_fixedpoint(tops, bottoms),
-        allocator = DefaultAllocator(),
+        ρ0 = initialize_right_fixedpoint(tops, bottoms);
+        allocator = scheduler_allocator(ρ0),
     )
     _, vecs, info = eigsolve(ρ0, 1, :LM, alg) do ρ
         return foldr(zip(tops, bottoms); init = ρ) do (top, bottom), ρ
