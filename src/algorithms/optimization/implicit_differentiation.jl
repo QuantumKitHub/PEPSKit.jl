@@ -239,7 +239,7 @@ function _rrule(
     function gauge_fixed_iteration(p, x)
         # fix global phases relative to the fixed point inside the iteration
         return fix_global_phases(
-            fix_relative_phases(ctmrg_iteration(_ctmrg_network(p, alg), x, alg_fixed)[1], signs, allocator),
+            fix_relative_phases(ctmrg_iteration(_ctmrg_network(p, alg), x, alg_fixed, allocator)[1], signs, allocator),
             env,
         )
     end

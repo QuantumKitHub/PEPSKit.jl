@@ -75,6 +75,7 @@ end
 ## Spaces
 
 TensorKit.spacetype(::Type{T}) where {T <: InfiniteTriangularNetwork} = spacetype(eltype(T))
+TensorKit.storagetype(::Type{T}) where {T <: InfiniteTriangularNetwork} = storagetype(eltype(T))
 function virtualspace(n::InfiniteTriangularNetwork, r::Int, c::Int, dir)
     return virtualspace(n[_cellsite(n, r, c)...], dir)
 end

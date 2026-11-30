@@ -1,15 +1,15 @@
-function gauge_fix(envfinal::CTMRGEnvTriangular, envprev::CTMRGEnvTriangular, alg::ScramblingEnvGauge)
-    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(envfinal, envprev, alg)
-    return fix_phases(envfinal, signs, corner_phases, edge_phases)
+function gauge_fix(envfinal::CTMRGEnvTriangular, envprev::CTMRGEnvTriangular, alg::ScramblingEnvGauge, allocator)
+    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(envfinal, envprev, alg, allocator)
+    return fix_phases(envfinal, signs, corner_phases, edge_phases, allocator)
 end
 
-function compute_gauge_fix_gauge(envfinal::CTMRGEnvTriangular, envprev::CTMRGEnvTriangular, alg::ScramblingEnvGauge)
+function compute_gauge_fix_gauge(envfinal::CTMRGEnvTriangular, envprev::CTMRGEnvTriangular, alg::ScramblingEnvGauge, allocator)
     same_spaces = all(zip((envfinal.C, envfinal.Ea, envfinal.Eb), (envprev.C, envprev.Ea, envprev.Eb))) do (final, prev)
         return size(final) == size(prev) && all(space.(final) .== space.(prev))
     end
     same_spaces || throw(ArgumentError("Spaces of envfinal and envprev are not the same"))
     signs = compute_relative_phases(envfinal, envprev, alg)
-    corner_phases, edge_phases = compute_global_phases(fix_relative_phases(envfinal, signs), envprev)
+    corner_phases, edge_phases = compute_global_phases(fix_relative_phases(envfinal, signs, allocator), envprev)
     return signs, corner_phases, edge_phases
 end
 
@@ -41,7 +41,7 @@ function compute_relative_phases(envfinal::CTMRGEnvTriangular, envprev::CTMRGEnv
     return (; Ea = signs[1], Eb = signs[2])
 end
 
-function fix_relative_phases(env::CTMRGEnvTriangular, signs)
+function fix_relative_phases(env::CTMRGEnvTriangular, signs, allocator)
     unitcell = _cell(env)
     # Triangular corners have the same tensor layout as the edge halves.
     C = map(eachcoordinate(env, 1:6)) do (dir, r, c)
@@ -68,8 +68,8 @@ function fix_global_phases(env::CTMRGEnvTriangular, corner_phases, edge_phases)
     return CTMRGEnvTriangular(env.C .* inv.(corner_phases), env.Ea .* inv.(edge_phases.Ea), env.Eb .* inv.(edge_phases.Eb), env.shift)
 end
 
-function fix_phases(env::CTMRGEnvTriangular, signs, corner_phases, edge_phases)
-    return fix_global_phases(fix_relative_phases(env, signs), corner_phases, edge_phases)
+function fix_phases(env::CTMRGEnvTriangular, signs, corner_phases, edge_phases, allocator)
+    return fix_global_phases(fix_relative_phases(env, signs, allocator), corner_phases, edge_phases)
 end
 
 function fix_global_phases(envfix::CTMRGEnvTriangular, envprev::CTMRGEnvTriangular)

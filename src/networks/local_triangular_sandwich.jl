@@ -41,3 +41,4 @@ function virtualspace(O::PEPSSandwichTriangular, dir)
 end
 
 TensorKit.spacetype(::Type{P}) where {P <: PEPSSandwichTriangular} = spacetype(eltype(P))
+TensorKit.storagetype(::Type{P}) where {P <: PEPSSandwichTriangular} = storagetype(eltype(P))

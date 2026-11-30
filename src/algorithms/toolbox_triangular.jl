@@ -5,7 +5,7 @@ Return the value per unit cell using the principal cube root of the contraction-
 product. Boundary phases cancel before taking the cube root. For general complex
 networks, this estimator determines the phase only modulo `2π/3`.
 """
-function network_value(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular)
+function network_value(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular; allocator = nothing)
     value = prod(Iterators.product(axes(network)...)) do (r, c)
         nw_corners = complex(_contract_corners((r, c), network, env))
         nw_full = complex(_contract_site_large((r, c), network, env))
@@ -21,7 +21,7 @@ end
 
 function local_expectation_value(
         inds, bra::InfinitePEPSTriangular, operator::AbstractTensorMap,
-        ket::InfinitePEPSTriangular, env::CTMRGEnvTriangular,
+        ket::InfinitePEPSTriangular, env::CTMRGEnvTriangular, allocator,
     )
     site = first(inds)
     if length(inds) == 1

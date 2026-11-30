@@ -51,7 +51,7 @@ end
 # Based on
 # https://arxiv.org/pdf/2510.04907
 
-function ctmrg_iteration(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular, alg::SimultaneousCTMRGTriangular)
+function ctmrg_iteration(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular, alg::SimultaneousCTMRGTriangular, allocator)
     trunc_type = getfield(@__MODULE__, alg.trunctype)
     if trunc_type == FixedSpaceTruncation
         trunc = FixedSpaceTruncation()

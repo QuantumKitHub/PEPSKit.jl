@@ -182,6 +182,7 @@ end
 ## Vector interface
 
 VI.scalartype(::Type{NT}) where {NT <: InfinitePEPSTriangular} = scalartype(eltype(NT))
+TensorKit.storagetype(::Type{NT}) where {NT <: InfinitePEPSTriangular} = storagetype(eltype(NT))
 VI.zerovector(A::InfinitePEPSTriangular) = _rewrap(A, zerovector(unitcell(A)))
 
 function VI.scale(ψ::InfinitePEPSTriangular, α::Number)

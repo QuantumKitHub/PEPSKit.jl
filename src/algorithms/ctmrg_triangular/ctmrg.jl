@@ -26,12 +26,16 @@ PEPSKit's corner-projector convention. They include singular values suppressed b
 the inverse-square-root cutoff, but exclude preliminary seed and conditioning SVDs.
 These are local truncation diagnostics, not errors on the final observables.
 """
-function leading_boundary(env₀::CTMRGEnvTriangular, network::InfiniteTriangularNetwork; kwargs...)
+function leading_boundary(
+        env₀::CTMRGEnvTriangular, network::InfiniteTriangularNetwork;
+        allocator = scheduler_allocator(network), kwargs...
+    )
     alg = select_algorithm(leading_boundary, env₀; kwargs...)
-    return leading_boundary(env₀, network, alg)
+    return leading_boundary(env₀, network, alg; allocator)
 end
 function leading_boundary(
-        env₀::CTMRGEnvTriangular, network::InfiniteTriangularNetwork, alg::CTMRGAlgorithmTriangular
+        env₀::CTMRGEnvTriangular, network::InfiniteTriangularNetwork, alg::CTMRGAlgorithmTriangular;
+        allocator = scheduler_allocator(network)
     )
     ignore_derivatives() do
         _cell(env₀) == _cell(network) || throw(
@@ -45,22 +49,22 @@ function leading_boundary(
             return convergence_spectra(env₀, alg)
         end
         η = one(real(scalartype(network)))
-        ctmrg_loginit!(log, η, network, env₀)
+        ctmrg_loginit!(log, η, network, env₀, allocator)
         local info_iter
         converged = false
         for iter in 1:(alg.maxiter)
-            env, info_iter = ctmrg_iteration(network, env, alg)
+            env, info_iter = ctmrg_iteration(network, env, alg, allocator)
             η, CS, TS = calc_convergence(env, CS, TS, alg)
 
             if η ≤ alg.tol && iter ≥ alg.miniter
-                ctmrg_logfinish!(log, iter, η, network, env)
+                ctmrg_logfinish!(log, iter, η, network, env, allocator)
                 converged = true
                 break
             end
             if iter == alg.maxiter
-                ctmrg_logcancel!(log, iter, η, network, env)
+                ctmrg_logcancel!(log, iter, η, network, env, allocator)
             else
-                ctmrg_logiter!(log, iter, η, network, env)
+                ctmrg_logiter!(log, iter, η, network, env, allocator)
             end
         end
         info = (;
