@@ -313,12 +313,11 @@ function ChainRulesCore.rrule(
         ::typeof(svd_full!), t::AbstractTensorMap, alg::SVDAdjoint{F, R}
     ) where {F <: MatrixAlgebraKit.Algorithm, R <: Union{FullPullback, TruncPullback}}
     USV = svd_full!(t, alg.fwd_alg)
-    gtol = _get_pullback_gauge_tol(alg.rrule_alg.verbosity)
     function svd_full!_pullback(ΔUSV′)
         ΔUSV = unthunk.(ΔUSV′)
         Δt = svd_pullback!(
             zeros(storagetype(t), space(t)), t, USV, ΔUSV;
-            gauge_atol = gtol(ΔUSV), degeneracy_atol = alg.rrule_alg.degeneracy_atol,
+            gauge_atol = _get_pullback_gauge_tol(ΔUSV, alg.rrule_alg.verbosity), degeneracy_atol = alg.rrule_alg.degeneracy_atol,
         )
         return NoTangent(), Δt, NoTangent()
     end

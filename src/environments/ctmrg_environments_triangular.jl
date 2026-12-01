@@ -97,6 +97,10 @@ TensorKit.spacetype(::Type{E}) where {E <: CTMRGEnvTriangular} = spacetype(corne
 function VI.scalartype(::Type{CTMRGEnvTriangular{C, A, B}}) where {C, A, B}
     return promote_type(scalartype(C), scalartype(A), scalartype(B))
 end
+function TensorKit.storagetype(::Type{CTMRGEnvTriangular{C, A, B}}) where {C, A, B}
+    T = promote_type(scalartype(C), scalartype(A), scalartype(B))
+    return TensorKit.promote_storagetype(T, C, A, B)
+end
 
 # In-place update of environment
 function update!(env::CTMRGEnvTriangular{T}, env´::CTMRGEnvTriangular{T}) where {T}

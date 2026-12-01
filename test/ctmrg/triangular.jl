@@ -431,8 +431,8 @@ end
         env₀ = CTMRGEnvTriangular(randn, ComplexF64, sandwich ? vspace ⊗ vspace' : vspace, vspace; unitcell = sz)
         for projector_alg in (:twothirds, :full), conditioning in (false, true), trunctype in (:truncrank, :FixedSpaceTruncation)
             alg = SimultaneousCTMRGTriangular(; projector_alg, conditioning, trunctype, verbosity = 0)
-            env₁, info₁ = PEPSKit.ctmrg_iteration(network, env₀, alg)
-            _, info₂ = PEPSKit.ctmrg_iteration(network, env₁, alg)
+            env₁, info₁ = PEPSKit.ctmrg_iteration(network, env₀, alg, PEPSKit.scheduler_allocator(network))
+            _, info₂ = PEPSKit.ctmrg_iteration(network, env₁, alg, PEPSKit.scheduler_allocator(network))
             for (maxiter, miniter, tol, expected) in ((1, 1, Inf, info₁), (2, 2, Inf, info₂), (1, 1, 0.0, info₁))
                 alg = SimultaneousCTMRGTriangular(; projector_alg, conditioning, trunctype, verbosity = 0, maxiter, miniter, tol)
                 env, info = leading_boundary(env₀, network, alg)
@@ -608,7 +608,7 @@ end
                 first(left_orth(randn(ComplexF64, space(t, 1), space(t, 1)); positive = true))
             end
         end
-        rotated = PEPSKit.fix_relative_phases(env, (; Ea = signs[1], Eb = signs[2]))
+        rotated = PEPSKit.fix_relative_phases(env, (; Ea = signs[1], Eb = signs[2]), PEPSKit.scheduler_allocator(env))
         original = deepcopy(env)
         # Check that the gauges cancel in the physical boundary contractions.
         network = if sandwich
@@ -620,11 +620,11 @@ end
             @test contract((1, 2), network, rotated) ≈ contract((1, 2), network, env)
         end
         rotated = CTMRGEnvTriangular(im .* rotated.C, -rotated.Ea, -im .* rotated.Eb)
-        fixed = PEPSKit.gauge_fix(rotated, env, PEPSKit.ScramblingEnvGauge())
+        fixed = PEPSKit.gauge_fix(rotated, env, PEPSKit.ScramblingEnvGauge(), PEPSKit.scheduler_allocator(env))
         @test PEPSKit.calc_elementwise_convergence(env, fixed) < 1.0e-10
         @test (env.C, env.Ea, env.Eb) == (original.C, original.Ea, original.Eb)
         different = CTMRGEnvTriangular(ones, ComplexF64, sandwich ? V ⊗ V' : V, χ; unitcell = (1, 1))
-        @test_throws ArgumentError PEPSKit.gauge_fix(different, env, PEPSKit.ScramblingEnvGauge())
+        @test_throws ArgumentError PEPSKit.gauge_fix(different, env, PEPSKit.ScramblingEnvGauge(), PEPSKit.scheduler_allocator(env))
     end
 end
 
@@ -649,8 +649,8 @@ end
         alg = SimultaneousCTMRGTriangular(; projector_alg, conditioning, maxiter = 200, miniter = 4, tol = 1.0e-10, verbosity = 0)
         env, info = leading_boundary(env₀, state, alg)
         @test info.converged
-        env′, = PEPSKit.ctmrg_iteration(InfiniteTriangularNetwork(state), env, PEPSKit._set_fixed_truncation(alg))
-        fixed = PEPSKit.gauge_fix(env′, env, PEPSKit.ScramblingEnvGauge())
+        env′, = PEPSKit.ctmrg_iteration(InfiniteTriangularNetwork(state), env, PEPSKit._set_fixed_truncation(alg), PEPSKit.scheduler_allocator(state))
+        fixed = PEPSKit.gauge_fix(env′, env, PEPSKit.ScramblingEnvGauge(), PEPSKit.scheduler_allocator(state))
         @test PEPSKit.calc_elementwise_convergence(env, fixed) < 1.0e-7
         E, gs = withgradient(state) do A
             env′, = PEPSKit.hook_pullback(leading_boundary, env, A, alg; alg_rrule = gradalg)
