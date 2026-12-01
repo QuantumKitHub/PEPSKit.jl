@@ -1,7 +1,7 @@
 # Directions refer to the local frame after rotl60; t/b denote ket/bra layers.
 
-function renormalize_corner_triangular((dir, r, c), network::InfiniteTriangularNetwork{P}, env, Pas, Pbs) where {P <: PFTensorTriangular}
-    @tensor opt = true env_C_new[χSW D300; χSE] :=
+function renormalize_corner_triangular((dir, r, c), network::InfiniteTriangularNetwork{P}, env, Pas, Pbs, allocator) where {P <: PFTensorTriangular}
+    @tensor opt = true allocator = allocator env_C_new[χSW D300; χSE] :=
         env.C[_coordinates(dir, 0, r, c, _cell(network))...][χNW D120; χN] *
         env.Ea[_coordinates(dir - 1, 0, r, c, _cell(network))...][χW D180; χNW] *
         env.Eb[_coordinates(dir, 1, r, c, _cell(network))...][χN D60; χNE] *
@@ -10,9 +10,9 @@ function renormalize_corner_triangular((dir, r, c), network::InfiniteTriangularN
     return env_C_new
 end
 
-function renormalize_corner_triangular((dir, r, c), network::InfiniteTriangularNetwork{P}, env, Pas, Pbs) where {P <: PEPSSandwichTriangular}
+function renormalize_corner_triangular((dir, r, c), network::InfiniteTriangularNetwork{P}, env, Pas, Pbs, allocator) where {P <: PEPSSandwichTriangular}
     O_r_c = network[_cellsite(network, r, c)...]
-    @tensor opt = true env_C_new[χSW Dt300 Db300; χSE] :=
+    @tensor opt = true allocator = allocator env_C_new[χSW Dt300 Db300; χSE] :=
         env.C[_coordinates(dir, 0, r, c, _cell(network))...][χNW Dt120 Db120; χN] *
         env.Ea[_coordinates(dir - 1, 0, r, c, _cell(network))...][χW Dt180 Db180; χNW] *
         env.Eb[_coordinates(dir, 1, r, c, _cell(network))...][χN Dt60 Db60; χNE] *

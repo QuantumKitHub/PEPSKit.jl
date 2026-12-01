@@ -1,8 +1,8 @@
 # Directions refer to the local frame after rotl60; t/b denote ket/bra layers.
 
-function semi_renormalize_edge(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, Pas, Pbs, dir, r, c) where {P <: PEPSSandwichTriangular}
+function semi_renormalize_edge(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, Pas, Pbs, dir, r, c, allocator) where {P <: PEPSSandwichTriangular}
     O_r_c = network[_cellsite(network, r, c)...]
-    @tensor opt = true mat[χW Dt240 Db240; χE Dt300 Db300] :=
+    @tensor opt = true allocator = allocator mat[χW Dt240 Db240; χE Dt300 Db300] :=
         Pas[_coordinates(dir, 5, r, c, _cell(network))...][χW; χNW Dt180 Db180] * Pbs[dir, r, c][χNE Dt0 Db0; χE] *
         env.Ea[_coordinates(dir, 0, r, c, _cell(network))...][χNW Dt120 Db120; χN] *
         env.Eb[_coordinates(dir, 1, r, c, _cell(network))...][χN Dt60 Db60; χNE] *
@@ -11,8 +11,8 @@ function semi_renormalize_edge(network::InfiniteTriangularNetwork{P}, env::CTMRG
     return mat / norm(mat)
 end
 
-function semi_renormalize_edge(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, Pas, Pbs, dir, r, c) where {P <: PFTensorTriangular}
-    @tensor opt = true mat[χW D240; χE D300] :=
+function semi_renormalize_edge(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, Pas, Pbs, dir, r, c, allocator) where {P <: PFTensorTriangular}
+    @tensor opt = true allocator = allocator mat[χW D240; χE D300] :=
         Pas[_coordinates(dir, 5, r, c, _cell(network))...][χW; χNW D180] *
         Pbs[dir, r, c][χNE D0; χE] *
         env.Ea[_coordinates(dir, 0, r, c, _cell(network))...][χNW D120; χN] *

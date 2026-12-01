@@ -58,13 +58,13 @@ function ctmrg_iteration(network::InfiniteTriangularNetwork, env::CTMRGEnvTriang
     else
         trunc = trunc_type(dim(domain(env.C[1, 1, 1])[1]))
     end
-    Pas, Pbs, S, corner_truncation_error = calculate_projectors(network, env, trunc, alg.projector_alg, alg.decomposition_alg)
+    Pas, Pbs, S, corner_truncation_error = calculate_projectors(network, env, trunc, alg.projector_alg, allocator, alg.decomposition_alg)
 
-    env = renormalize_corners!(network, env, Pas, Pbs)
+    env = renormalize_corners!(network, env, Pas, Pbs, allocator)
     env = normalize_corners(env)
 
-    mats, env = semi_renormalize(network, env, Pas, Pbs, trunc, alg.decomposition_alg)
-    env, edge_truncation_error = renormalize_edges(network, env, mats, trunc, alg.decomposition_alg; alg.conditioning)
+    mats, env = semi_renormalize(network, env, Pas, Pbs, trunc, allocator, alg.decomposition_alg)
+    env, edge_truncation_error = renormalize_edges(network, env, mats, trunc, allocator, alg.decomposition_alg; alg.conditioning)
     truncation_error = max(corner_truncation_error, edge_truncation_error)
     info = (;
         contraction_metrics = (; truncation_error, corner_truncation_error, edge_truncation_error), S,
@@ -72,11 +72,11 @@ function ctmrg_iteration(network::InfiniteTriangularNetwork, env::CTMRGEnvTriang
     return env, info
 end
 
-function calculate_projectors(network, env, trunc, projector_alg, decomposition_alg = SVDAdjoint())
+function calculate_projectors(network, env, trunc, projector_alg, allocator, decomposition_alg = SVDAdjoint())
     if projector_alg == :full
-        return calculate_full_projectors(network, env, trunc, decomposition_alg)
+        return calculate_full_projectors(network, env, trunc, allocator, decomposition_alg)
     elseif projector_alg == :twothirds
-        return calculate_twothirds_projectors(network, env, trunc, decomposition_alg)
+        return calculate_twothirds_projectors(network, env, trunc, allocator, decomposition_alg)
     else
         @error "projector_alg = $projector_alg not defined"
     end
@@ -106,10 +106,10 @@ _normalize_corner_environment(ρ) = ρ / norm(ρ)
 # The double corners around the elementary triangle of projector `[dir, r, c]` sit at
 # `(r, c)`, its neighbor in direction `dir + 2` and its neighbor in direction `dir + 3`.
 # `Pb` acts on the leg of `(r, c)`, `Pa` on the leg of its neighbor in direction `dir + 2`.
-function calculate_twothirds_projectors(network::InfiniteTriangularNetwork{P}, env, trunc, decomposition_alg = SVDAdjoint()) where {P}
+function calculate_twothirds_projectors(network::InfiniteTriangularNetwork{P}, env, trunc, allocator, decomposition_alg = SVDAdjoint()) where {P}
     projectors = dtmap(eachcoordinate(network, 1:6)) do (dir, r, c)
-        ρL = build_double_corner_matrix_triangular(network, env, _prev(dir, 6), r, c)
-        ρR = build_double_corner_matrix_triangular(network, env, _next(dir, 6), _coordinates(dir, 2, r, c, _cell(network))[2:3]...)
+        ρL = build_double_corner_matrix_triangular(network, env, _prev(dir, 6), r, c, allocator)
+        ρR = build_double_corner_matrix_triangular(network, env, _next(dir, 6), _coordinates(dir, 2, r, c, _cell(network))[2:3]..., allocator)
         ρL = _normalize_corner_environment(ρL)
         ρR = _normalize_corner_environment(ρR)
         ρρ = _normalize_corner_environment(ρL * ρR)
@@ -127,11 +127,11 @@ function calculate_twothirds_projectors(network::InfiniteTriangularNetwork{P}, e
     return getindex.(projectors, 1), getindex.(projectors, 2), getindex.(projectors, 3), maximum(x -> x[4], projectors)
 end
 
-function calculate_full_projectors(network::InfiniteTriangularNetwork{P}, env, trunc, decomposition_alg = SVDAdjoint()) where {P}
+function calculate_full_projectors(network::InfiniteTriangularNetwork{P}, env, trunc, allocator, decomposition_alg = SVDAdjoint()) where {P}
     projectors = dtmap(eachcoordinate(network, 1:6)) do (dir, r, c)
-        ρL = build_double_corner_matrix_triangular(network, env, mod1(dir - 1, 6), r, c)
-        ρR = build_double_corner_matrix_triangular(network, env, mod1(dir + 1, 6), _coordinates(dir, 2, r, c, _cell(network))[2:3]...)
-        ρ̄ = build_double_corner_matrix_triangular(network, env, mod1(dir + 3, 6), _coordinates(dir, 3, r, c, _cell(network))[2:3]...)
+        ρL = build_double_corner_matrix_triangular(network, env, mod1(dir - 1, 6), r, c, allocator)
+        ρR = build_double_corner_matrix_triangular(network, env, mod1(dir + 1, 6), _coordinates(dir, 2, r, c, _cell(network))[2:3]..., allocator)
+        ρ̄ = build_double_corner_matrix_triangular(network, env, mod1(dir + 3, 6), _coordinates(dir, 3, r, c, _cell(network))[2:3]..., allocator)
         ρ̄ = _normalize_corner_environment(ρ̄)
         Ū, S̄, V̄ᴴ = svd_full(ρ̄, decomposition_alg)
         sqrtS̄ = sdiag_pow(S̄, 0.5)
@@ -154,20 +154,20 @@ function calculate_full_projectors(network::InfiniteTriangularNetwork{P}, env, t
     return getindex.(projectors, 1), getindex.(projectors, 2), getindex.(projectors, 3), maximum(x -> x[4], projectors)
 end
 
-function renormalize_corners!(network::InfiniteTriangularNetwork{P}, env, Pas, Pbs) where {P <: PEPSSandwichTriangular}
+function renormalize_corners!(network::InfiniteTriangularNetwork{P}, env, Pas, Pbs, allocator) where {P <: PEPSSandwichTriangular}
     coordinates = eachcoordinate(network, 1:6)
     new_corners′ = similar(env.C)
     new_corners = dtmap!!(new_corners′, coordinates) do (dir, r, c)
-        return renormalize_corner_triangular((dir, r, c), network, env, Pas, Pbs)
+        return renormalize_corner_triangular((dir, r, c), network, env, Pas, Pbs, allocator)
     end
     return CTMRGEnvTriangular(new_corners, env.Ea, env.Eb, env.shift)
 end
 
-function renormalize_corners!(network::InfiniteTriangularNetwork{P}, env, Pas, Pbs) where {P <: PFTensorTriangular}
+function renormalize_corners!(network::InfiniteTriangularNetwork{P}, env, Pas, Pbs, allocator) where {P <: PFTensorTriangular}
     coordinates = eachcoordinate(network, 1:6)
     new_corners′ = similar(env.C)
     new_corners = dtmap!!(new_corners′, coordinates) do (dir, r, c)
-        return renormalize_corner_triangular((dir, r, c), network, env, Pas, Pbs)
+        return renormalize_corner_triangular((dir, r, c), network, env, Pas, Pbs, allocator)
     end
     return CTMRGEnvTriangular(new_corners, env.Ea, env.Eb, env.shift)
 end
@@ -180,9 +180,9 @@ function _permute_edge(t::Union{T1, T2}) where {E, S, T1 <: AbstractTensorMap{E,
     return permute(t, ((1, 3, 4), (2,)))
 end
 
-function semi_renormalize(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular, Pas, Pbs, trunc, decomposition_alg = SVDAdjoint())
+function semi_renormalize(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular, Pas, Pbs, trunc, allocator, decomposition_alg = SVDAdjoint())
     edges = dtmap(eachcoordinate(network, 1:6)) do (dir, r, c)
-        mat = semi_renormalize_edge(network, env, Pas, Pbs, dir, r, c)
+        mat = semi_renormalize_edge(network, env, Pas, Pbs, dir, r, c, allocator)
         trunc′ = _truncation_strategy(trunc, env.Ea[dir, r, c])
         svd_alg = _set_decomposition_truncation(decomposition_alg, trunc′)
         U, S, V = svd_trunc(mat, svd_alg)
@@ -218,9 +218,9 @@ function _truncate_edge(mat, ρL, ρR, trunc, decomposition_alg = SVDAdjoint(); 
     return Ea, Eb, truncation_error
 end
 
-function renormalize_edges(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular, mats, trunc, decomposition_alg = SVDAdjoint(); conditioning = true)
+function renormalize_edges(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular, mats, trunc, allocator, decomposition_alg = SVDAdjoint(); conditioning = true)
     edges = dtmap(eachcoordinate(network, 1:6)) do (dir, r, c)
-        ρL, ρR = build_halfinfinite_environments(network, env, dir, r, c)
+        ρL, ρR = build_halfinfinite_environments(network, env, dir, r, c, allocator)
         trunc′ = _truncation_strategy(trunc, env.Ea[dir, r, c])
         return _truncate_edge(mats[dir, r, c], ρL, ρR, trunc′, decomposition_alg; conditioning)
     end

@@ -5,13 +5,13 @@ Return the value per unit cell using the principal cube root of the contraction-
 product. Boundary phases cancel before taking the cube root. For general complex
 networks, this estimator determines the phase only modulo `2π/3`.
 """
-function network_value(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular; allocator = nothing)
+function network_value(network::InfiniteTriangularNetwork, env::CTMRGEnvTriangular; allocator = scheduler_allocator(network))
     value = prod(Iterators.product(axes(network)...)) do (r, c)
-        nw_corners = complex(_contract_corners((r, c), network, env))
-        nw_full = complex(_contract_site_large((r, c), network, env))
-        nw_0 = complex(_contract_edges_0((r, c), network, env))
-        nw_60 = complex(_contract_edges_60((r, c), network, env))
-        nw_120 = complex(_contract_edges_120((r, c), network, env))
+        nw_corners = complex(_contract_corners((r, c), network, env, allocator))
+        nw_full = complex(_contract_site_large((r, c), network, env, allocator))
+        nw_0 = complex(_contract_edges_0((r, c), network, env, allocator))
+        nw_60 = complex(_contract_edges_60((r, c), network, env, allocator))
+        nw_120 = complex(_contract_edges_120((r, c), network, env, allocator))
         ratio = nw_full * nw_corners^2 / (nw_0 * nw_60 * nw_120)
         # Keep the full phase until the unit-cell product, without cubing its magnitude.
         return cbrt(abs(ratio)) * sign(ratio)
@@ -42,13 +42,13 @@ function local_expectation_value(
     end
     network = InfiniteTriangularNetwork(ket, bra)
     site = _cellsite(network, Tuple(site)...)
-    return contract(site, network, env, operator) / contract(site, network, env)
+    return contract(site, network, env, operator, allocator) / contract(site, network, env, allocator)
 end
 
-function energy(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, onesite_op, twosite_op) where {P <: PEPSSandwichTriangular}
+function energy(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, onesite_op, twosite_op; allocator = scheduler_allocator(network)) where {P <: PEPSSandwichTriangular}
     E = sum(Iterators.product(axes(network)...)) do (r, c)
-        expval_onesite = _contract_corners((r, c), network, env, onesite_op) / _contract_corners((r, c), network, env)
-        expval_twosite = _contract_edges_0((r, c), network, env, twosite_op) / _contract_edges_0((r, c), network, env)
+        expval_onesite = _contract_corners((r, c), network, env, onesite_op, allocator) / _contract_corners((r, c), network, env, allocator)
+        expval_twosite = _contract_edges_0((r, c), network, env, twosite_op, allocator) / _contract_edges_0((r, c), network, env, allocator)
         return expval_onesite + expval_twosite
     end
     ignore_derivatives() do
@@ -57,8 +57,8 @@ function energy(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, 
     end
     return real(E)
 end
-function energy(state::InfinitePEPSTriangular, env::CTMRGEnvTriangular, args...)
-    return energy(InfiniteTriangularNetwork(state), env, args...)
+function energy(state::InfinitePEPSTriangular, env::CTMRGEnvTriangular, args...; allocator = scheduler_allocator(state))
+    return energy(InfiniteTriangularNetwork(state), env, args...; allocator)
 end
 
 """
@@ -69,12 +69,12 @@ in the 0°, 60°, and 120° bond families. The oriented bonds connect `(r, c)` t
 `(r, c + 1)`, `(r + 1, c - 1)`, and `(r + 1, c)`, respectively.
 Divide by `length(network)` for the energy per site.
 """
-function energy(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, onesite_op, twosite_ops::NTuple{3, AbstractTensorMap}) where {P <: PEPSSandwichTriangular}
+function energy(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, onesite_op, twosite_ops::NTuple{3, AbstractTensorMap}; allocator = scheduler_allocator(network)) where {P <: PEPSSandwichTriangular}
     contractions = (_contract_edges_0, _contract_edges_60, _contract_edges_120)
     E = sum(Iterators.product(axes(network)...)) do site
-        expval_onesite = _contract_corners(site, network, env, onesite_op) / _contract_corners(site, network, env)
+        expval_onesite = _contract_corners(site, network, env, onesite_op, allocator) / _contract_corners(site, network, env, allocator)
         expval_twosite = sum(zip(contractions, twosite_ops)) do (contract, op)
-            return contract(site, network, env, op) / contract(site, network, env)
+            return contract(site, network, env, op, allocator) / contract(site, network, env, allocator)
         end
         return expval_onesite + expval_twosite
     end

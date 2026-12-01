@@ -1,7 +1,7 @@
 # Directions refer to the local frame after rotl60; t/b denote ket/bra layers.
 
-function build_double_corner_matrix_triangular(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, dir::Int, r::Int, c::Int) where {P <: PFTensorTriangular}
-    @tensor opt = true mat[χW D240; χE D300] :=
+function build_double_corner_matrix_triangular(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, dir::Int, r::Int, c::Int, allocator) where {P <: PFTensorTriangular}
+    @tensor opt = true allocator = allocator mat[χW D240; χE D300] :=
         env.C[_coordinates(dir, 0, r, c, _cell(network))...][χNW D120; χN] *
         env.C[_coordinates(dir + 1, 0, r, c, _cell(network))...][χN D60; χNE] *
         env.Ea[_coordinates(dir - 1, 0, r, c, _cell(network))...][χW D180; χNW] *
@@ -10,9 +10,9 @@ function build_double_corner_matrix_triangular(network::InfiniteTriangularNetwor
     return mat
 end
 
-function build_double_corner_matrix_triangular(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, dir::Int, r::Int, c::Int) where {P <: PEPSSandwichTriangular}
+function build_double_corner_matrix_triangular(network::InfiniteTriangularNetwork{P}, env::CTMRGEnvTriangular, dir::Int, r::Int, c::Int, allocator) where {P <: PEPSSandwichTriangular}
     O_r_c = network[_cellsite(network, r, c)...]
-    @tensor opt = true mat[χW Dt240 Db240; χE Dt300 Db300] :=
+    @tensor opt = true allocator = allocator mat[χW Dt240 Db240; χE Dt300 Db300] :=
         env.C[_coordinates(dir, 0, r, c, _cell(network))...][χNW Dt120 Db120; χN] *
         env.C[_coordinates(dir + 1, 0, r, c, _cell(network))...][χN Dt60 Db60; χNE] *
         env.Ea[_coordinates(dir - 1, 0, r, c, _cell(network))...][χW Dt180 Db180; χNW] *
