@@ -172,8 +172,8 @@ function ctmrg_fixed_iterscheme_divide_and_conquer(AT)
         @test svalues_check
 
         # gauge-fix the isometries using computed relative signs
-        U_iter_fix, V_iter_fix = fix_relative_phases(info_iter.U, info_iter.V, signs_iter, allocator)
-        U_full_fix, V_full_fix = fix_relative_phases(info_full.U, info_full.V, signs_full, allocator)
+        U_iter_fix, V_iter_fix = fix_relative_phases(info_iter.U, info_iter.V, signs_iter)
+        U_full_fix, V_full_fix = fix_relative_phases(info_full.U, info_full.V, signs_full)
 
         # check normalization of U's and V's
         Us = [info_iter.U, U_iter_fix, info_full.U, U_full_fix]
