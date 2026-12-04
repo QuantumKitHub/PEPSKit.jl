@@ -186,6 +186,27 @@ function C4vCTMRGEnv(
     return C4vCTMRGEnv(corners, edges)
 end
 
+"""
+    _c4v_env_pullback(Δenv, corner, edge) -> (Δcorner, Δedge)
+
+Pullback of `C4vCTMRGEnv(corner, edge)`. The corner appears once, and the edge appears as it is in
+the north and east edges and flipped in the south and west edges. Entries the cost function did
+not touch come back as `nothing` or `AbstractZero` and count as zero.
+"""
+function _c4v_env_pullback(Δenv, corner, edge)
+    _iszero_tangent(Δenv) && return zerovector(corner), zerovector(edge)
+    # cotangent of `x` from the entry of `Δs` in direction `dir`, pulled back through `f`
+    function entry_tangent(Δs, dir, x, f = identity)
+        Δ = _entry_tangent(Δs, dir)
+        return isnothing(Δ) ? zerovector(x) : f(Δ)
+    end
+    ΔC = entry_tangent(Δenv.corners, NORTHWEST, corner)
+    ΔE = entry_tangent(Δenv.edges, NORTH, edge) + entry_tangent(Δenv.edges, EAST, edge) +
+        entry_tangent(Δenv.edges, SOUTH, edge, _physical_flip_pullback) +
+        entry_tangent(Δenv.edges, WEST, edge, _physical_flip_pullback)
+    return ΔC, ΔE
+end
+
 #
 ## utility
 #
@@ -200,6 +221,14 @@ end
 
 function physical_flip(A::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     return flip(A, 2:N)
+end
+"""
+    _physical_flip_pullback(Δ)
+
+Pullback of `physical_flip`.
+"""
+function _physical_flip_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    return flip(Δ, 2:N; inv = true)
 end
 
 # call it `_project_hermitian` to avoid type piracy with MAK's exported project_hermitian
