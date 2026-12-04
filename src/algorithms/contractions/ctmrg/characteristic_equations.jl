@@ -1,5 +1,5 @@
 #
-# Characteristic equations used in implicit differentiation of CMTRG contractions
+# Characteristic equations used in implicit differentiation of CTMRG contractions
 #
 
 ## Convenience aliases
@@ -13,6 +13,29 @@ const CornerTensors{TC} = Array{TC, 3} where {TC <: CornerTensor}
 const EdgeTensors{TE} = Array{TE, 3} where {TE <: EdgeTensor}
 const LeftProjectors{TP} = Array{TP, 3} where {TP <: LeftProjector}
 const RightProjectors{TP} = Array{TP, 3} where {TP <: RightProjector}
+
+"""
+    _characteristic_residual(x, λ, y)
+
+A characteristic equation divided by its eigenvalue `λ`, `x / λ - y`, with first term `x` and
+variable `y`.
+"""
+_characteristic_residual(x, λ, y) = add(y, x, inv(λ), -1)
+
+"""
+    _perp_left(U, x)
+
+Projection of `x` onto the orthogonal complement of the left isometry `U`, `x - U * (U' * x)`,
+without forming the null space of `U`, which is as large as an enlarged corner.
+"""
+_perp_left(U, x) = x - U * (U' * x)
+"""
+    _perp_right(V, x)
+
+Projection of `x` onto the orthogonal complement of the right isometry `V`, `x - (x * V') * V`,
+without forming the null space of `V`.
+"""
+_perp_right(V, x) = x - (x * V') * V
 
 
 ## C4v symmetric case
@@ -48,31 +71,17 @@ function contract_E´(Ud::RightProjector{S, 3}, EnVd::LeftProjector{S, 5}, alloc
 end
 
 """
-    generate_symmetric_characteristic_equation(
-        Cfp::CornerTensor,
-        Efp::EdgeTensor, # unused
-        Ufp::LeftProjector,
-        ULfp::LeftProjector;
-        projector_alg,
-        getsite = getindex,
-    )
+    c4v_characteristic_equation(n, C, E, u, Ufp, ULfp, iCfp, allocator)
 
-Takes the fixed-point values of the corner tensor `Cfp`, edge tensor `Efp`, left isometry
-`Ufp` and its left null space `ULfp` corresponding to a converged C4v CTMRG contraction, and
-generates a function ``F(n, C, E, u)`` which characterizes the convergence of the C4v CTMRG
-algorithm in terms of the characteristic equation ``F(n, C, E, u) = 0``. Here, ``n`` is the
-`InfiniteSquareNetwork` containing the state variable being optimized, and ``(C, E, u)``
-represents a C4v symmetric contraction environment. ``C`` and ``E`` directly represent the
-corner and edge tensors, while ``u`` parametrizes a differentiable projector ``U`` as ``U =
-U_{fp} + U_{L,fp} * u``.
+The characteristic equations ``F(n, C, E, u) = 0`` of a converged C4v CTMRG contraction, for
+the fixed-point left isometry `Ufp`, its left null space `ULfp` and the inverse `iCfp` of the
+fixed-point corner. Here, ``n`` is the `InfiniteSquareNetwork` containing the state variable
+being optimized, and ``(C, E, u)`` represents a C4v symmetric contraction environment. ``C``
+and ``E`` directly represent the corner and edge tensors, while ``u`` parametrizes a
+differentiable projector ``U`` as ``U = U_{fp} + U_{L,fp} * u``.
 
-The local sandwich is read through `getsite`, so a caller can choose whether it is
-differentiated at all; see [`PEPSKit.constant_site`](@ref). The projector algorithm
-`projector_alg` of the contraction selects how ``C_{fp}^{-1}`` is computed: the corner is
-diagonal for [`C4vEighProjector`](@ref), but only Hermitian for [`C4vQRProjector`](@ref).
-
-``F`` returns a tuple of three tensors, corresponding to an equation for ``C``, ``E`` and
-``u`` respectively:
+``F`` is a tuple of three tensors, corresponding to an equation for ``C``, ``E`` and ``u``
+respectively:
 ```
     C---E---|~~~|
     |   |   | U |---  - λC * --C-- 
@@ -95,62 +104,53 @@ diagonal for [`C4vEighProjector`](@ref), but only Hermitian for [`C4vQRProjector
     [ ULfp†]
       |
 ```
-where ``λ_C`` and ``λ_E`` which are defined as the inner product of the first term in the
-first two contractions given here with ``C`` and ``E`` respectively.
+where ``λ_C`` and ``λ_E`` are defined as the inner product of the first term in the first two
+contractions given here with ``C`` and ``E`` respectively. The returned equations are these
+divided by ``λ_C`` and ``λ_E``, e.g. ``F_1 = C´ / λ_C - C``, which have the same root.
+
+Returns `(F, cache)`, where the `NamedTuple` `cache` holds the intermediates that the
+hand-written pullbacks in `c4v_characteristic_pullbacks` reuse:
+- `O`: the local sandwich
+- `U`: the left isometry
+- `Ch`, `Eh`: the Hermitian parts of ``C`` and ``E``
+- `Ep`: `Eh` with flipped physical legs, the west edge
+- `EnVd`: the north edge, sandwich and left isometry contracted
+- `W`: the west edge and corner contracted onto `EnVd`
+- `C´`, `E´`: the renormalized corner and edge
+- `λC`, `λE`: their overlaps with `Ch` and `Eh`
+- `Y`: the first term of the third equation, times ``λ_C``
 """
-function generate_symmetric_characteristic_equation(
-        Cfp::CornerTensor,
-        Efp::EdgeTensor, # unused
-        Ufp::LeftProjector,
-        ULfp::LeftProjector,
-        allocator;
-        projector_alg,
-        getsite = getindex,
-    )
+function c4v_characteristic_equation(n, C, E, u, Ufp, ULfp, iCfp, allocator)
+    O = n[1, 1]
 
-    iC = _c4v_corner_inverse(projector_alg, Cfp)
-    ULd = ULfp'
+    # project input
+    Ch = project_hermitian(C)
+    Eh = _project_hermitian(E)
 
-    function symmetric_characteristic_equation(n, C, E, u)
-        O = getsite(n, 1, 1)
+    U = Ufp + ULfp * u # left isometry; the right projector is U†
+    Ep = physical_flip(Eh) # edge (west or south)
 
-        # project input
-        C = project_hermitian(C)
-        E = _project_hermitian(E)
+    # evaluate partial contractions to reuse
+    # north edge and its left projector
+    EnVd = contract_EnVd(Eh, U, O, allocator)
+    W = contract_EwCEnVd(Ep, Ch, EnVd, allocator)
 
-        # assuming 'eigenvalue decomposition' of enlarged corner as ECE = U * S * V
-        # where now sectretly V = U†
-        U = Ufp + ULfp * u # left isometry
-        Ep = physical_flip(E) # edge (west or south)
+    # F1: corner
+    C´ = project_hermitian(U' * W) # project output
+    λC = dot(Ch, C´)
+    F1 = _characteristic_residual(C´, λC, Ch)
 
-        # then the 'right projector' (which goes on the left side) is U†
-        Ud = U'
+    # F2: edge
+    E´ = _project_hermitian(contract_E´(U', EnVd, allocator)) # project output
+    λE = dot(Eh, E´)
+    F2 = _characteristic_residual(E´, λE, Eh)
 
-        # evaluate partial contractions to reuse
-        # north edge and its left projector
-        EnVd = contract_EnVd(E, U, O, allocator)
-        EwCEnVd = contract_EwCEnVd(Ep, C, EnVd, allocator)
+    # F3: u
+    Y = (ULfp' * W) * iCfp
+    F3 = _characteristic_residual(Y, λC, u)
 
-        # F1: corner
-        C´ = Ud * EwCEnVd
-        C´ = project_hermitian(C´) # project output
-        λ_C = dot(C, C´)
-        F1 = C´ / λ_C - C
-
-        # F2: edge
-        E´ = contract_E´(Ud, EnVd, allocator)
-        E´ = _project_hermitian(E´) # project output
-        λ_E = dot(E, E´)
-        F2 = E´ / λ_E - E
-
-        # F3: u
-        ULdEwCEnVd = ULd * EwCEnVd
-        F3 = (ULdEwCEnVd * iC) / λ_C - u
-
-        return F1, F2, F3
-    end
-
-    return symmetric_characteristic_equation
+    cache = (; O, U, Ch, Eh, Ep, EnVd, W, C´, E´, λC, λE, Y)
+    return (F1, F2, F3), cache
 end
 
 
@@ -267,17 +267,8 @@ function ChainRulesCore.rrule(
     ) where {T, S}
     domain(t) == codomain(t) ||
         error("Square root of a tensor only exists when domain == codomain.")
-    P_t = ProjectTo(t) # does this projection project down to a diagonal variation, if t is diagonal?
     C = squareroot(t)
-
-    function squareroot_pullback(ΔC_)
-        ΔC = unthunk(ΔC_)
-        F = similar(t)
-        for (c, b) in blocks(C)
-            copyto!(block(F, c), _squareroot_pullback(b))
-        end
-        return NoTangent(), P_t(_elementwise_mult(ΔC, F))
-    end
+    squareroot_pullback(ΔC) = NoTangent(), _squareroot_pullback(unthunk(ΔC), C, t)
     return C, squareroot_pullback
 end
 function _squareroot_pullback(C::AbstractMatrix)
@@ -285,6 +276,18 @@ function _squareroot_pullback(C::AbstractMatrix)
     Cd = diagview(C)
     Cdt = transpose(Cd)
     return @. 1 / conj(Cd + Cdt)
+end
+"""
+    _squareroot_pullback(Δ, c, t)
+
+Pullback of `c = squareroot(t)` for the cotangent `Δ`, projected onto the type of `t`.
+"""
+function _squareroot_pullback(Δ, c, t)
+    Δt = similar(Δ, promote_type(scalartype(Δ), scalartype(c)))
+    for (k, b) in blocks(c)
+        block(Δt, k) .= block(Δ, k) .* _squareroot_pullback(b)
+    end
+    return ProjectTo(t)(Δt)
 end
 
 # take fourth root of diagonal TensorMap, but with complex non-diagonal adjoint
@@ -295,17 +298,8 @@ function ChainRulesCore.rrule(
     ) where {T, S}
     domain(t) == codomain(t) ||
         error("Square root of a tensor only exist when domain == codomain.")
-    P_t = ProjectTo(t) # does this projection project down to a diagonal variation, if t is diagonal?
     C = fourthroot(t)
-
-    function fourthroot_pullback(ΔC_)
-        ΔC = unthunk(ΔC_)
-        F = similar(t)
-        for (c, b) in blocks(C)
-            copyto!(block(F, c), _fourthroot_pullback(block(ΔC, c), b))
-        end
-        return NoTangent(), P_t(F)
-    end
+    fourthroot_pullback(ΔC) = NoTangent(), _fourthroot_pullback(unthunk(ΔC), C, t)
     return C, fourthroot_pullback
 end
 function _fourthroot_pullback(ΔC::AbstractMatrix, C::AbstractMatrix)
@@ -316,36 +310,28 @@ function _fourthroot_pullback(ΔC::AbstractMatrix, C::AbstractMatrix)
     F = @. ΔC / conj(Cd^3 + Cd * Cdt^2 + Cd^2 * Cdt + Cdt^3)
     return F
 end
+"""
+    _fourthroot_pullback(Δ, c, t)
+
+Pullback of `c = fourthroot(t)` for the cotangent `Δ`, projected onto the type of `t`.
+"""
+function _fourthroot_pullback(Δ, c, t)
+    Δt = similar(Δ, promote_type(scalartype(Δ), scalartype(c)))
+    for (k, b) in blocks(c)
+        copyto!(block(Δt, k), _fourthroot_pullback(block(Δ, k), b))
+    end
+    return ProjectTo(t)(Δt)
+end
+
+"""
+    _inv_pullback(Δ, i)
+
+Pullback of `i = inv(t)` for the cotangent `Δ`.
+"""
+_inv_pullback(Δ, i) = -(i' * Δ * i')
 
 # Util
 # ----
-
-"""
-    constant_site(network, r, c)
-
-Read the local sandwich at `(r, c)` without making it a differentiable value.
-
-`TensorOperations` thunks the cotangents of a contraction's inputs, so an untracked sandwich
-never forces the ket and bra cotangents - which the implicit gradient's linear solve discards
-anyway. The marker has to sit on the outermost read: capturing the network and indexing it
-normally leaves the sandwich tracked.
-"""
-constant_site(network, r, c) = ignore_derivatives() do
-    return network[r, c]
-end
-
-"""
-    _enlarged_corner(network, env, coordinates; getsite = getindex)
-
-Build an enlarged corner whose local sandwich is read through `getsite`, without adding an
-implicit-differentiation keyword to `EnlargedCorner` itself. The sandwich the constructor
-reads is discarded, never contracted, and so never picks up a cotangent.
-"""
-function _enlarged_corner(network, env, coordinates; getsite = getindex)
-    _, r, c = coordinates
-    Q = EnlargedCorner(network, env, coordinates)
-    return EnlargedCorner(Q.C, Q.E_1, Q.E_2, getsite(network, r, c), Q.dir)
-end
 
 function eachcoordinate(tensor_unitcell::Array{<:AbstractTensorMap, 3})
     return collect(Iterators.product(axes(tensor_unitcell)...))
@@ -396,34 +382,191 @@ function _contract_PR_M(PR::RightProjector{S, N}, M::AbstractTensorMap{T, S, N, 
     return tensorcontract(PR, pPR, false, M, pM, false, pPR)
 end
 
-# computation of characteristic equations by constructing full enlarged corners
-function contract_halfinfinite_characteristic_equation(
-        C::CornerTensors, E::EdgeTensors,
-        is::CornerTensors, s::CornerTensors,
-        u::LeftProjectors, v::RightProjectors,
-        n::InfiniteSquareNetwork,
-        Ud::RightProjectors, Vd::LeftProjectors,
-        iCi::CornerTensors,
-        proj_u, proj_v,
-        iSfp::CornerTensors,
-        allocator;
-        getsite = getindex,
-    )
-    coordinates = eachcoordinate(n, 1:4)
-    nrows, ncols = size(n)
+# Combine into characteristic equations
+# -------------------------------------
 
-    # precompute rotated local sandwiches, enlarged corners, and projectors
+"""
+    halfinfinite_characteristic_equation(n, C, E, u, s, v, Ufp, Vfp, iSfp, allocator)
+
+The characteristic equations ``F(n, C, E, u, S, v) = 0`` of a converged CTMRG contraction,
+for the fixed-point inverse singular values `iSfp` (real `DiagonalTensorMap`s) and left and
+right isometries `Ufp` and `Vfp`. Here, ``n`` is the `InfiniteSquareNetwork` containing the
+state variable being optimized, and ``(C, E, u, S, v)`` represents a CTMRG contraction
+environment on a generic unit cell meaning that all tensors have a directional and unit cell
+index. ``C`` and ``E`` directly represent the
+corner and edge tensors, while ``u`` and ``v`` parametrize differentiable projectors ``U =
+U_{fp} + P_\\perp^U u`` and ``V = V_{fp} + v P_\\perp^V``, and ``S`` denotes the singular
+values of the decomposed environment. Here ``P_\\perp^U = 1 - U_{fp} U_{fp}^\\dagger`` and
+``P_\\perp^V = 1 - V_{fp}^\\dagger V_{fp}`` are projectors onto the null spaces of the
+fixed-point isometries. Therefore, while ``u`` and ``v`` formally live in the full projector
+spaces, they only contain contributions along the null spaces as they are subject to
+``U_{fp}^\\dagger u = 0`` and ``v V_{fp}^\\dagger = 0``.
+
+One could equivalently parametrize the differentiable projectors as ``U = U_{fp} + U_{L,fp}
+u`` and ``V = V_{fp} + v V_{R,fp}``, where ``U_{L,fp}`` and ``V_{R,fp}`` are the left and
+right null spaces of the fixed-point isometries. In this parametrization, ``u`` and ``v``
+are smaller matrix variables whose variations directly encode the variations of ``U`` and
+``V`` along the respective null spaces. While this alternative approach leads to smaller vectors,
+and therefore a smaller linear system to solve in the context of implicit differentiation,
+the approach using implicit null space projectors without materializing ``U_{L,fp}`` and
+``V_{R,fp}`` allows for a more efficient evaluation of the characteristic equations themselves.
+
+``F`` is a tuple of five tensor arrays, corresponding to equations for ``C``, ``E``, ``u``,
+``S`` and ``v``, respectively, as shown in Eqs. (76)-(80) in
+[arXiv:2607.15030](@cite burgelman_implicit_2026).
+For the north direction, with directions labeled 1 to 4 clockwise from north, ``C`` and ``E``
+the modified corners and edges ``\\tilde{C}`` and ``\\tilde{E}`` of that reference,
+``s = S^{-1}``, ``s^L = \\sqrt[4]{s^\\dagger s}`` and ``s^R = \\sqrt[4]{s s^\\dagger}``, they
+use the modified projectors
+```
+    P̃₁ᴸ:                            P̃₁ᴿ:
+
+    C₁--s₁--E₁--s₁--                --s₁--E₁--s₁--C₂
+    |       |                             |       |
+    s₄      |                             |       s₂
+    |       |                             |       |
+    E₄------O-------                ------O-------E₂
+    |       |                             |       |
+    s₄ᴸ     |                             |       s₂ᴿ
+    |       |                             |       |
+    [  U₁†  ]                             [  V₁†  ]
+        |                                     |
+```
+and read
+```
+    C₁--s₁--E₁--|‾‾‾‾|
+    |       |   | P̃₁ᴿ|---            C₁---
+    s₄      |   |    |        - λC * |
+    |       |   |    |
+    E₄------O---|____|
+    |       |
+    [  P̃₄ᴸ  ]
+        |
+```
+```
+    |‾‾‾‾|---E₁---|‾‾‾‾|
+ ---| P̃₁ᴸ|   |    | P̃₁ᴿ|---  - λE * ---E₁---
+    |____|---O----|____|               |
+             |
+```
+```
+    C₁--s₁--E₁--s₁--E₁--s₁--C₂
+    |       |       |       |
+    s₄      |       |       s₂
+    |       |       |       |
+    E₄------O-------O-------E₂
+    |       |       |       |
+    s₄ᴸ     |       |       s₂ᴿ
+    |       |       |       |
+    [ P⊥ᵁ₁  ]       [  V₁†  ]
+      |   |             |             - λS *   [  u₁  ]
+                        s₁*                     |  |  |
+                        |
+```
+```
+    C₁--s₁--E₁--s₁--E₁--s₁--C₂
+    |       |       |       |
+    s₄      |       |       s₂
+    |       |       |       |
+    E₄------O-------O-------E₂
+    |       |       |       |
+    s₄ᴸ     |       |       s₂ᴿ
+    |       |       |       |
+    [  U₁†  ]       [  V₁†  ]   - λS * --S₁--
+        |               |
+```
+```
+    C₁--s₁--E₁--s₁--E₁--s₁--C₂
+    |       |       |       |
+    s₄      |       |       s₂
+    |       |       |       |
+    E₄------O-------O-------E₂
+    |       |       |       |
+    s₄ᴸ     |       |       s₂ᴿ
+    |       |       |       |
+    [  U₁†  ]       [ P⊥ⱽ₁  ]
+        |             |   |           - λS *   [  v₁  ]
+        s₁*                                     |  |  |
+        |
+```
+and analogously for the other directions and unit cell positions. Here ``P_\\perp^U`` and
+``P_\\perp^V`` act on the open legs of the enlarged corner, ``s^*`` is the fixed point
+`iSfp`, and ``λ_C``, ``λ_E`` and ``λ_S`` are the inner products of the first terms of the
+first, second and fourth equations with ``C``, ``E`` and ``S``. The returned equations are
+these divided by ``λ_C``, ``λ_E`` and ``λ_S``, e.g. ``F_1 = C´ / λ_C - C``, which have the
+same root.
+
+Returns `(F, cache)`, where the `NamedTuple` `cache` holds the intermediates that the
+hand-written pullbacks in `halfinfinite_characteristic_pullbacks` reuse, as arrays over the
+coordinates (direction, row, column) unless noted:
+- `coordinates`, `nrows`, `ncols`: the coordinates and the unit cell size
+- `C`, `E`, `s`, `iSfp`: the inputs
+- `U`, `V`: the left and right isometries
+- `is`: the inverse of `s`
+- `isqsR`, `isqsL`: the fourth roots of `is' * is` and `is * is'`
+- `Ud`, `Vd`: `U'` and `V'` with `isqsR` and `isqsL` absorbed
+- `iCi`: the corners with `is` absorbed on both sides
+- `Or`: the sandwiches, rotated to the north
+- `EC`: the enlarged corners
+- `PRpart`, `PR`, `PLpart`, `PL`: the right and left projectors, before and after absorbing `is`
+- `EiCi`: the left edge times the corner above it
+- `EPL`: the north edge, sandwich and left projector contracted
+- `EiCiEPL`: `EiCi` contracted onto `EPL`
+- `C´`, `E´`, `s´`: the renormalized corners, edges and singular values
+- `λC`, `λE`, `λs`: their overlaps with `C`, `E` and `s`
+- `PREC`: the right projector contracted with the next enlarged corner
+- `Y3`, `Y5`: the first terms of the third and fifth equations, times ``λ_S``
+"""
+function halfinfinite_characteristic_equation(n, C, E, u, s, v, Ufp, Vfp, iSfp, allocator)
+    coordinates = eachcoordinate(C)
+    nrows, ncols = size(C)[2:3]
+
+    # only the components of `u` and `v` orthogonal to the fixed-point isometries enter `U`
+    # and `V`, so the pullback keeps that constraint
+    U = map(coordinates) do co
+        return Ufp[co...] + _perp_left(Ufp[co...], u[co...])
+    end
+    V = map(coordinates) do co
+        return Vfp[co...] + _perp_right(Vfp[co...], v[co...])
+    end
+
+    is = map(inv, s)
+    isqsR = map(fourthroot, adjoint.(is) .* is) # root that goes into the left projector
+    isqsL = map(fourthroot, is .* adjoint.(is)) # root that goes into the right projector
+    # pre-dagger the isometries, absorb the square roots
+    Ud = map(coordinates) do co
+        co′ = _leftvec_invfroot_indices(co, nrows, ncols)
+        return absorb_right(U[co...]', isqsR[co′...])
+    end
+    Vd = map(coordinates) do co
+        co′ = _rightvec_invfroot_indices(co, nrows, ncols)
+        return absorb_left(V[co...]', isqsL[co′...])
+    end
+    # pre-contract full inverses into corners from both sides
+    iCi = map(coordinates) do co
+        co′ = _prev_coordinate(co, nrows, ncols)
+        return is[co′...] * C[co...] * is[co...]
+    end
+
+    # enlarged corners as northwest corners of the rotated sandwiches
     Or = map(coordinates) do co
         dir, r, c = co
-        return _rotate_north_localsandwich(getsite(n, r, c), dir)
+        return _rotate_north_localsandwich(n[r, c], dir)
     end
-    envi = CTMRGEnv(iCi, E)
     EC = map(coordinates) do co
-        return TensorMap(_enlarged_corner(n, envi, co; getsite), allocator)
+        l = _left(co, nrows, ncols)
+        al = _above_left(co, nrows, ncols)
+        ab = _above(co, nrows, ncols)
+        return enlarge_northwest_corner(E[l...], iCi[al...], E[ab...], Or[co...], allocator)
+    end
+
+    # projectors
+    PRpart = map(coordinates) do co
+        return Ud[co...] * EC[co...]
     end
     PR = map(coordinates) do co
         co′ = _proj_sinv_indices(co, nrows, ncols)
-        return absorb_right(Ud[co...] * EC[co...], is[co′...])
+        return absorb_right(PRpart[co...], is[co′...])
     end
     PLpart = map(coordinates) do co
         co′ = _next_coordinate(co, nrows, ncols)
@@ -433,8 +576,6 @@ function contract_halfinfinite_characteristic_equation(
         co′ = _proj_sinv_indices(co, nrows, ncols)
         return absorb_left(PLpart[co...], is[co′...])
     end
-
-    # prepare partial contractions with projectors for F1 and F2
 
     # absorb corner into right side of edge
     EiCi = map(coordinates) do co
@@ -450,170 +591,42 @@ function contract_halfinfinite_characteristic_equation(
         return contract_EiCiEPL(EiCi[co...], EPL[co...], allocator)
     end
 
-    # corners
-    F1 = map(coordinates) do co
-        co´ = _prev_coordinate(co, nrows, ncols)
-        C´ = _contract_PR_PL(PR[co´...], EiCiEPL[co...])
-        λC = dot(C[co...], C´)
-        return C´ / λC - C[co...]
+    C´ = map(coordinates) do co
+        co′ = _prev_coordinate(co, nrows, ncols)
+        return _contract_PR_PL(PR[co′...], EiCiEPL[co...])
+    end
+    E´ = map(coordinates) do co
+        co′ = _left_projector(co, nrows, ncols)
+        return contract_PREPL(PR[co′...], EPL[co...], allocator)
+    end
+    s´ = map(coordinates) do co
+        return _contract_PR_PL(PR[co...], PLpart[co...])
+    end
+    PREC = map(coordinates) do co
+        co′ = _next_coordinate(co, nrows, ncols)
+        return _contract_PR_M(PR[co...], EC[co′...])
+    end
+    λC = map(dot, C, C´)
+    λE = map(dot, E, E´)
+    λs = map(dot, s, s´)
+    Y3 = map(coordinates) do co
+        co′ = _leftvec_invfroot_indices(co, nrows, ncols)
+        return _perp_left(Ufp[co...], absorb_left(EiCiEPL[co...], isqsR[co′...])) * iSfp[co...]
+    end
+    Y5 = map(coordinates) do co
+        co′ = _rightvec_invfroot_indices(co, nrows, ncols)
+        return iSfp[co...] * _perp_right(Vfp[co...], absorb_right(PREC[co...], isqsL[co′...]))
     end
 
-    # edges
-    F2 = map(coordinates) do co
-        E´ = contract_PREPL(PR[_left_projector(co, nrows, ncols)...], EPL[co...], allocator)
-        λ_E = dot(E[co...], E´)
-        return E´ / λ_E - E[co...]
-    end
+    F1 = map(_characteristic_residual, C´, λC, C)
+    F2 = map(_characteristic_residual, E´, λE, E)
+    F3 = map(_characteristic_residual, Y3, λs, u)
+    F4 = map(_characteristic_residual, s´, λs, s)
+    F5 = map(_characteristic_residual, Y5, λs, v)
 
-    # halfinfinite environment
-    F345 = map(coordinates) do co
-        s´ = _contract_PR_PL(PR[co...], PLpart[co...])
-        λs = dot(s[co...], s´)
-        fp4 = s´ / λs - s[co...]
-
-        co´ = _next_coordinate(co, nrows, ncols)
-        fp3 = (proj_u(co, EiCiEPL[co...]) * iSfp[co...]) / λs - u[co...]
-        fp5 = (iSfp[co...] * proj_v(co, _contract_PR_M(PR[co...], EC[co´...]))) / λs - v[co...]
-
-        return fp3, fp4, fp5
-    end
-    F3 = map(x -> x[1], F345)
-    F4 = map(x -> x[2], F345)
-    F5 = map(x -> x[3], F345)
-
-    return F1, F2, F3, F4, F5
-end
-
-
-# Combine into characteristic equations
-# -------------------------------------
-
-"""
-    generate_halfinfinite_characteristic_equation(
-        ::CTMRGAlgorithm{<:HalfInfiniteProjector},
-        iSfp::CornerTensors,
-        Ufp::LeftProjectors,
-        Vfp::RightProjectors,
-        allocator;
-        getsite = getindex,
+    cache = (;
+        coordinates, nrows, ncols, C, E, s, U, V, iSfp, is, isqsR, isqsL, Ud, Vd, iCi, Or, EC,
+        PRpart, PR, PLpart, PL, EiCi, EPL, EiCiEPL, C´, E´, s´, λC, λE, λs, PREC, Y3, Y5,
     )
-
-Takes the fixed-point values of the inverse singular values `iSfp` and the left and right
-isometries `Ufp` and `Vfp` corresponding to a converged CTMRG contraction, and generates a
-function ``F(n, C, E, u, S, v)`` which characterizes the convergence of the CTMRG algorithm
-in terms of the characteristic equation ``F(n, C, E, u, S, v) = 0``. Here, ``n`` is the
-`InfiniteSquareNetwork` containing the state variable being optimized, and ``(C, E, u, S,
-v)`` represents a CTMRG contraction environment on a generic unit cell meaning that all
-tensors have a directional and unit cell index. ``C`` and ``E`` directly represent the
-corner and edge tensors, while ``u`` and ``v`` parametrize differentiable projectors ``U =
-U_{fp} + P_\\perp^U u`` and ``V = V_{fp} + v P_\\perp^V``, and ``S`` denotes the singular
-values of the decomposed environment. Here ``P_\\perp^U = 1 - U_{fp} U_{fp}^\\dagger`` and
-``P_\\perp^V = 1 - V_{fp}^\\dagger V_{fp}`` are projectors onto the null spaces of the
-fixed-point isometries. Therefore, while ``u`` and ``v`` formally live in the full projector
-spaces, they only contain contributions along the null spaces as they are subject to
-``U_{fp}^\\dagger u = 0`` and ``v V_{fp}^\\dagger = 0``.
-
-One could equivalently parametrize the differentiable projectors as ``U = U_{fp} + U_{L,fp}
-u`` and ``V = V_{fp} + v V_{R,fp}``, where ``U_{L,fp}`` and ``V_{R,fp}`` are the left and
-right null spaces of the fixed-point isometries. In this parametrization, ``u`` and ``v``
-are smaller matrix variables whose variations directly encode the variations of ``U`` and
-``V`` along the respective null spaces. While this alternative approach leads to smaller vectors,
-and therefore a smaller linear system to solve in the context of implicit differentiation,
-the approach using implicit null space projectors without materializing `U_{L,fp}`` and
-``V_{R,fp}``allows for a more efficient evaluation of the characteristic equations themselves.
-
-
-The local sandwiches are read out of ``n`` through `getsite`, so a caller can choose whether they
-are differentiated at all; see [`PEPSKit.constant_site`](@ref).
-
-``F`` returns a tuple of five tensor arrays, corresponding to equations for ``C``, ``E``, ``u``, ``S`` and
-``v``, respectively, as shown in Eqs. (76)-(80) in [arXiv:2607.15030](@cite burgelman_implicit_2026).
-"""
-function generate_halfinfinite_characteristic_equation(
-        iSfp::CornerTensors,
-        Ufp::LeftProjectors,
-        Vfp::RightProjectors,
-        allocator;
-        getsite = getindex,
-    )
-
-    iSfp = real.(DiagonalTensorMap.(iSfp)) # use as constant preconditioner?
-    coordinates = eachcoordinate(iSfp)
-    nrows, ncols = size(iSfp)[2:3]
-
-    # Orthogonal complements without forming a null space: `U_L U_L^† = 1 - U_{fp} U_{fp}^†`.
-    # Avoids materializing `ULd`/`VRd` on every evaluation, each as large as an enlarged
-    # corner.
-    perp_u(co, x) = x - Ufp[co...] * (Ufp[co...]' * x)
-    perp_v(co, x) = x - (x * Vfp[co...]') * Vfp[co...]
-
-    # the main routine which uses both the singular values and their inverses
-    function asymmetric_characteristic_equation(n, C, E, u, s, v)
-        ## Prepare all the objects we need in the right parametrization
-        is = map(inv, s)
-
-        # Outspace variation parametrization. Projecting on input keeps the component along
-        # the isometry a decoupled identity block, so the adjoint preserves the constraint.
-        U = map(coordinates) do co
-            return Ufp[co...] + perp_u(co, u[co...])
-        end
-        V = map(coordinates) do co
-            return Vfp[co...] + perp_v(co, v[co...])
-        end
-
-        isqsR = map(fourthroot, adjoint.(is) .* is) # root that goes into the left projector
-        isqsL = map(fourthroot, is .* adjoint.(is)) # root that goes into the right projector
-
-        # pre-dagger the isometries, absorb the square roots
-        Ud = map(coordinates) do co
-            co′ = _leftvec_invfroot_indices(co, nrows, ncols)
-            absorb_right(U[co...]', isqsR[co′...])
-        end
-        Vd = map(coordinates) do co
-            co′ = _rightvec_invfroot_indices(co, nrows, ncols)
-            absorb_left(V[co...]', isqsL[co′...])
-        end
-        # the fourth roots now ride on the objects `ULd`/`VRd` were contracted with
-        function proj_u(co, x)
-            co′ = _leftvec_invfroot_indices(co, nrows, ncols)
-            return perp_u(co, absorb_left(x, isqsR[co′...]))
-        end
-        function proj_v(co, x)
-            co′ = _rightvec_invfroot_indices(co, nrows, ncols)
-            return perp_v(co, absorb_right(x, isqsL[co′...]))
-        end
-
-        # pre-contract full inverses into corners from both sides
-        iCi = map(coordinates) do co
-            co′ = _prev_coordinate(co, nrows, ncols)
-            return is[co′...] * C[co...] * is[co...]
-        end
-
-        ## Perform the actual contractions
-        F1, F2, F3, F4, F5 = contract_halfinfinite_characteristic_equation(
-            C, E,
-            is, s,
-            u, v,
-            n,
-            Ud, Vd,
-            iCi,
-            proj_u, proj_v,
-            iSfp,
-            allocator;
-            getsite,
-        )
-
-        return F1, F2, F3, F4, F5
-    end
-
-    return asymmetric_characteristic_equation
-end
-
-function generate_fullinfinite_characteristic_equation(
-        iSfp::CornerTensors,
-        Ufp::LeftProjectors,
-        Vfp::RightProjectors,
-    )
-
-    throw(ArgumentError("Characteristic equations for CTMRGAlgorithm{<:FullInfiniteProjector} are not yet implemented."))
+    return (F1, F2, F3, F4, F5), cache
 end

@@ -36,6 +36,8 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Performance
 
+- `ImplicitGradient` uses hand-written pullbacks of the characteristic equations instead of Zygote
+
 ## [0.8.1](https://github.com/quantumkithub/pepskit.jl/compare/v0.8.0...v0.8.1) - 2026-07-30
 
 ### Added

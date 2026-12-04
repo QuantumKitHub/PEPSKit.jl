@@ -216,6 +216,12 @@ module GradientsCTMRG
 end
 using .GradientsCTMRG
 
+module GradientsCharacteristicPullbacks
+    include("gradients/characteristic_pullbacks.jl")
+    export characteristic_pullbacks
+end
+using .GradientsCharacteristicPullbacks
+
 # Optimization
 # ------------
 module OptimizationNormPreservation
