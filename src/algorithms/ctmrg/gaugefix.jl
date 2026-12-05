@@ -25,36 +25,12 @@ function gauge_fix(
     return fix_phases(envfinal, signs, corner_phases, edge_phases, allocator)
 end
 
-function compute_gauge_fix_gauge(
-        envfinal::CTMRGEnv{C, T}, envprev::CTMRGEnv{C, T}, alg::ScramblingEnvGauge, allocator
-    ) where {C, T}
-    # Check if spaces in envprev and envfinal are the same
-    same_spaces = map(eachcoordinate(envfinal, 1:4)) do (dir, r, c)
-        space(envfinal.edges[dir, r, c]) == space(envprev.edges[dir, r, c]) &&
-            space(envfinal.corners[dir, r, c]) == space(envprev.corners[dir, r, c])
+"""Align the gauges of two environments with matching corner and edge spaces."""
+function compute_gauge_fix_gauge(envfinal::E, envprev::E, alg::ScramblingEnvGauge, allocator) where {E <: AbstractCTMRGEnv}
+    for (final, prev) in ((envfinal.corners, envprev.corners), (envfinal.edges, envprev.edges))
+        axes(final) == axes(prev) && all(i -> space(final[i]) == space(prev[i]), eachindex(final)) ||
+            throw(ArgumentError("Spaces of envfinal and envprev are not the same"))
     end
-    all(same_spaces) || throw(ArgumentError("Spaces of envfinal and envprev are not the same"))
-
-    # find relative phases
-    signs = compute_relative_phases(envfinal, envprev, alg, allocator)
-
-    # find additional global phases
-    corner_phases, edge_phases = compute_global_phases(
-        fix_relative_phases(envfinal, signs, allocator), envprev
-    )
-
-    return signs, corner_phases, edge_phases
-end
-
-function compute_gauge_fix_gauge(
-        envfinal::C4vCTMRGEnv{C, T}, envprev::C4vCTMRGEnv{C, T}, alg::ScramblingEnvGauge, allocator
-    ) where {C, T}
-    # Check if spaces in envprev and envfinal are the same
-    same_spaces = map(eachcoordinate(envfinal, 1:4)) do (dir, r, c)
-        space(envfinal.edges[dir, r, c]) == space(envprev.edges[dir, r, c]) &&
-            space(envfinal.corners[1, r, c]) == space(envprev.corners[1, r, c])
-    end
-    all(same_spaces) || throw(ArgumentError("Spaces of envfinal and envprev are not the same"))
 
     # find relative phases
     signs = compute_relative_phases(envfinal, envprev, alg, allocator)
