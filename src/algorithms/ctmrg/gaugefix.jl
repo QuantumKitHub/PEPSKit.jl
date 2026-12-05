@@ -80,8 +80,8 @@ function compute_relative_phases(
         ρfinal = right_transfermatrix_fixedpoint(Tsfinal, M, eigsolve_alg; allocator)
 
         # Decompose and multiply
-        Qprev, = left_orth!(ρprev; positive = true)
-        Qfinal, = left_orth!(ρfinal; positive = true)
+        Qprev, = left_orth!(ρprev, OrthAdjoint())
+        Qfinal, = left_orth!(ρfinal, OrthAdjoint())
 
         return Qprev * Qfinal'
     end
@@ -104,8 +104,8 @@ function compute_relative_phases(envfinal::C4vCTMRGEnv{C, T}, envprev::C4vCTMRGE
     ρfinal = right_transfermatrix_fixedpoint([Tfinal], [M], eigsolve_alg; allocator)
 
     # Decompose and multiply
-    Qprev, = left_orth!(ρprev; positive = true)
-    Qfinal, = left_orth!(ρfinal; positive = true)
+    Qprev, = left_orth!(ρprev, OrthAdjoint())
+    Qfinal, = left_orth!(ρfinal, OrthAdjoint())
 
     σ = Qprev * Qfinal'
 
