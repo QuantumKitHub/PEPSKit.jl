@@ -1,6 +1,6 @@
 # Element-wise multiplication of TensorMaps respecting block structure
 function _elementwise_mult(a₁::AbstractTensorMap, a₂::AbstractTensorMap)
-    dst = similar(a₁)
+    dst = similar(a₁, promote_type(scalartype(a₁), scalartype(a₂)))
     for (k, b) in blocks(dst)
         copyto!(b, block(a₁, k) .* block(a₂, k))
     end
@@ -60,6 +60,37 @@ function ChainRulesCore.rrule(
         return (ChainRulesCore.NoTangent(), _elementwise_mult(c̄, spow_minus1_conj), ChainRulesCore.NoTangent())
     end
     return spow, sdiag_pow_pullback
+end
+
+# Custom roots
+# ------------
+
+# square root of a diagonal TensorMap, but with complex non-diagonal adjoint
+squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
+# fourth root of a diagonal TensorMap, but with complex non-diagonal adjoint
+fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
+
+_root_slope(::typeof(squareroot), r, s) = inv(r + s)
+_root_slope(::typeof(fourthroot), r, s) = inv((r + s) * (r^2 + s^2))
+
+function ChainRulesCore.rrule(
+        f::Union{typeof(squareroot), typeof(fourthroot)},
+        t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
+    C = f(t)
+    # Cache a full kernel even for diagonal storage; ProjectTo restores the input's tangent space.
+    F = similar(t, space(t))
+    for (c, b) in blocks(C)
+        d = diagview(b)
+        block(F, c) .= conj.(_root_slope.(Ref(f), d, transpose(d)))
+    end
+    P_t = ProjectTo(t)
+    function root_pullback(ΔC_)
+        ΔC = unthunk(ΔC_)
+        return NoTangent(), ΔC isa AbstractZero ? ΔC : P_t(_elementwise_mult(ΔC, F))
+    end
+    return C, root_pullback
 end
 
 """
