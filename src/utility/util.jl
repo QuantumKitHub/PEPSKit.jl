@@ -62,6 +62,67 @@ function ChainRulesCore.rrule(
     return spow, sdiag_pow_pullback
 end
 
+# Custom roots
+# ------------
+
+# square root of a diagonal TensorMap, but with complex non-diagonal adjoint
+squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
+
+function ChainRulesCore.rrule(
+        ::typeof(squareroot), t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) ||
+        error("Square root of a tensor only exists when domain == codomain.")
+    P_t = ProjectTo(t) # does this projection project down to a diagonal variation, if t is diagonal?
+    C = squareroot(t)
+
+    function squareroot_pullback(ΔC_)
+        ΔC = unthunk(ΔC_)
+        F = similar(t)
+        for (c, b) in blocks(C)
+            copyto!(block(F, c), _squareroot_pullback(b))
+        end
+        return NoTangent(), P_t(_elementwise_mult(ΔC, F))
+    end
+    return C, squareroot_pullback
+end
+function _squareroot_pullback(C::AbstractMatrix)
+    # Taking the diagonal only is okay, when dA is diagonal anyway: Fdata[i, i] = 1 / (2 * conj(C[i, i]))
+    Cd = diagview(C)
+    Cdt = transpose(Cd)
+    return @. 1 / conj(Cd + Cdt)
+end
+
+# take fourth root of diagonal TensorMap, but with complex non-diagonal adjoint
+fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
+
+function ChainRulesCore.rrule(
+        ::typeof(fourthroot), t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) ||
+        error("Square root of a tensor only exist when domain == codomain.")
+    P_t = ProjectTo(t) # does this projection project down to a diagonal variation, if t is diagonal?
+    C = fourthroot(t)
+
+    function fourthroot_pullback(ΔC_)
+        ΔC = unthunk(ΔC_)
+        F = similar(t)
+        for (c, b) in blocks(C)
+            copyto!(block(F, c), _fourthroot_pullback(block(ΔC, c), b))
+        end
+        return NoTangent(), P_t(F)
+    end
+    return C, fourthroot_pullback
+end
+function _fourthroot_pullback(ΔC::AbstractMatrix, C::AbstractMatrix)
+    # Taking the diagonal only is okay, when dA is diagonal anyway: Fdata[i, i] = 1 / (4 * conj(C[i, i]^3))
+    # However, for Q-deformed CTMRG, we need the full version:
+    Cd = diagview(C) # column
+    Cdt = transpose(Cd) # row
+    F = @. ΔC / conj(Cd^3 + Cd * Cdt^2 + Cd^2 * Cdt + Cdt^3)
+    return F
+end
+
 """
     absorb_s(U::AbstractTensorMap, S::DiagonalTensorMap, V::AbstractTensorMap)
     absorb_s!(U::AbstractTensorMap, S::DiagonalTensorMap, V::AbstractTensorMap)
