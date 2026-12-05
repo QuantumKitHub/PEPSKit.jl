@@ -1,6 +1,6 @@
 # Element-wise multiplication of TensorMaps respecting block structure
 function _elementwise_mult(a₁::AbstractTensorMap, a₂::AbstractTensorMap)
-    dst = similar(a₁)
+    dst = similar(a₁, promote_type(scalartype(a₁), scalartype(a₂)))
     for (k, b) in blocks(dst)
         copyto!(b, block(a₁, k) .* block(a₂, k))
     end
@@ -67,60 +67,30 @@ end
 
 # square root of a diagonal TensorMap, but with complex non-diagonal adjoint
 squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
-
-function ChainRulesCore.rrule(
-        ::typeof(squareroot), t::AbstractTensorMap{T, S, 1, 1}
-    ) where {T, S}
-    domain(t) == codomain(t) ||
-        error("Square root of a tensor only exists when domain == codomain.")
-    P_t = ProjectTo(t) # does this projection project down to a diagonal variation, if t is diagonal?
-    C = squareroot(t)
-
-    function squareroot_pullback(ΔC_)
-        ΔC = unthunk(ΔC_)
-        F = similar(t)
-        for (c, b) in blocks(C)
-            copyto!(block(F, c), _squareroot_pullback(b))
-        end
-        return NoTangent(), P_t(_elementwise_mult(ΔC, F))
-    end
-    return C, squareroot_pullback
-end
-function _squareroot_pullback(C::AbstractMatrix)
-    # Taking the diagonal only is okay, when dA is diagonal anyway: Fdata[i, i] = 1 / (2 * conj(C[i, i]))
-    Cd = diagview(C)
-    Cdt = transpose(Cd)
-    return @. 1 / conj(Cd + Cdt)
-end
-
-# take fourth root of diagonal TensorMap, but with complex non-diagonal adjoint
+# fourth root of a diagonal TensorMap, but with complex non-diagonal adjoint
 fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
 
-function ChainRulesCore.rrule(
-        ::typeof(fourthroot), t::AbstractTensorMap{T, S, 1, 1}
-    ) where {T, S}
-    domain(t) == codomain(t) ||
-        error("Square root of a tensor only exist when domain == codomain.")
-    P_t = ProjectTo(t) # does this projection project down to a diagonal variation, if t is diagonal?
-    C = fourthroot(t)
+_root_slope(::typeof(squareroot), r, s) = inv(r + s)
+_root_slope(::typeof(fourthroot), r, s) = inv((r + s) * (r^2 + s^2))
 
-    function fourthroot_pullback(ΔC_)
-        ΔC = unthunk(ΔC_)
-        F = similar(t)
-        for (c, b) in blocks(C)
-            copyto!(block(F, c), _fourthroot_pullback(block(ΔC, c), b))
-        end
-        return NoTangent(), P_t(F)
+function ChainRulesCore.rrule(
+        f::Union{typeof(squareroot), typeof(fourthroot)},
+        t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
+    C = f(t)
+    # Cache a full kernel even for diagonal storage; ProjectTo restores the input's tangent space.
+    F = similar(t, space(t))
+    for (c, b) in blocks(C)
+        d = diagview(b)
+        block(F, c) .= conj.(_root_slope.(Ref(f), d, transpose(d)))
     end
-    return C, fourthroot_pullback
-end
-function _fourthroot_pullback(ΔC::AbstractMatrix, C::AbstractMatrix)
-    # Taking the diagonal only is okay, when dA is diagonal anyway: Fdata[i, i] = 1 / (4 * conj(C[i, i]^3))
-    # However, for Q-deformed CTMRG, we need the full version:
-    Cd = diagview(C) # column
-    Cdt = transpose(Cd) # row
-    F = @. ΔC / conj(Cd^3 + Cd * Cdt^2 + Cd^2 * Cdt + Cdt^3)
-    return F
+    P_t = ProjectTo(t)
+    function root_pullback(ΔC_)
+        ΔC = unthunk(ΔC_)
+        return NoTangent(), ΔC isa AbstractZero ? ΔC : P_t(_elementwise_mult(ΔC, F))
+    end
+    return C, root_pullback
 end
 
 """
