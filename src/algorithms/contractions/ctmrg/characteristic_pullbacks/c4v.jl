@@ -47,8 +47,8 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
     ΔλE = -dot(E´, ΔF2) / conj(λE)^2
     ΔE´ = add(Eh, ΔF2, inv(conj(λE)), ΔλE) # ΔF2 / conj(λE) + ΔλE Eh
 
-    # E´ = _project_hermitian(E´raw),  E´raw = contract_E´(U', EnVd); the projection is self-adjoint
-    ΔE´raw = _project_hermitian(ΔE´)
+    # E´ = _project_hermitian(E´raw),  E´raw = contract_E´(U', EnVd)
+    ΔE´raw = _project_hermitian_pullback(ΔE´)
 
     # EnVd enters E´raw and W = contract_EwCEnVd(Ep, Ch, EnVd), contracted with EpC = Ep Ch
     @tensor allocator = allocator ΔEnVd[n wa wb sa sb; e] :=
@@ -77,7 +77,7 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
 
     # input projections: C → project_hermitian(C), E → _project_hermitian(E), U = Ufp + UL u
     ΔC = project_hermitian(ΔCh)
-    ΔE = _project_hermitian(ΔEh)
+    ΔE = _project_hermitian_pullback(ΔEh)
     Δu = add!(UL' * ΔU, ΔF3, -1)
     return ΔC, ΔE, Δu
 end

@@ -236,6 +236,16 @@ function _project_hermitian(E::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     E´ = (E + physical_flip(_dag(E))) / 2
     return E´
 end
+"""
+    _project_hermitian_pullback(Δ)
+
+Pullback of `_project_hermitian`. The map is self-adjoint for abelian sectors, but not in general.
+"""
+function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    Δflip = _physical_flip_pullback(Δ)
+    Δdag = permute(Δflip, ((1,), (N + 1, ntuple(i -> i + 1, N - 1)...)))'
+    return (Δ + Δdag) / 2
+end
 
 #
 ## environment initialization

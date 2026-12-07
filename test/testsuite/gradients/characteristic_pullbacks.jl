@@ -88,7 +88,7 @@ function test_halfinfinite_pullbacks(psi, χ)
     return nothing
 end
 
-function test_c4v_pullbacks(psi, projector_alg, χ)
+function test_c4v_pullbacks(psi, projector_alg, χ; isroot = true)
     Random.seed!(sd)
     alg = PEPSKit.CTMRGAlgorithm(;
         alg = :C4vCTMRG, projector_alg, tol = ctmrg_tol, maxiter = 400, verbosity = 1
@@ -104,7 +104,7 @@ function test_c4v_pullbacks(psi, projector_alg, χ)
     F0, vjp_env, vjp_state = c4v_characteristic_pullbacks(
         network, C, E, U, UL, allocator; projector_alg = alg.projector_alg
     )
-    @test all(<(residual_tol), characteristic_residual_norms(alg.projector_alg, F0, C))
+    isroot && @test all(<(residual_tol), characteristic_residual_norms(alg.projector_alg, F0, C))
     iC = _c4v_corner_inverse(alg.projector_alg, C)
     F(n, C′, E′, u′) = first(c4v_characteristic_equation(n, C′, E′, u′, U, UL, iC, allocator))
     _, pb_env = Zygote.pullback((C′, E′, u′) -> F(network, C′, E′, u′), C, E, u)
@@ -149,6 +149,16 @@ function characteristic_pullbacks()
             psi = symmetrize!(InfinitePEPS(randn, Float64, P, V), RotateReflect())
             χ = U1Space(0 => 2, 1 // 2 => 2, -1 // 2 => 2, 1 => 1, -1 => 1)
             test_c4v_pullbacks(psi, :C4vEighProjector, χ)
+        end
+        @testset "C4v, C4vEighProjector, real SU(2) PEPS" begin
+            Random.seed!(sd)
+            V = SU2Space(0 => 1, 1 // 2 => 1)
+            P = SU2Space(1 // 2 => 1)
+            psi = symmetrize!(InfinitePEPS(randn, Float64, P, V), RotateReflect())
+            χ = SU2Space(0 => 2, 1 // 2 => 1, 1 => 1)
+            # `symmetrize!` does not make this state C4v-invariant, so CTMRG does not converge; the
+            # pullbacks are compared away from the root, where they hold as well
+            test_c4v_pullbacks(psi, :C4vEighProjector, χ; isroot = false)
         end
     end
 end
