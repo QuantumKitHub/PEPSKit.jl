@@ -239,7 +239,7 @@ end
 # call it `_project_hermitian` to avoid type piracy with MAK's exported project_hermitian
 function _project_hermitian(E::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     E´ = physical_flip(_dag(E))
-    return add!!(E´, E, one(T) / 2, one(T) / 2)
+    return VI.add!!(E´, E, one(T) / 2, one(T) / 2)
 end
 """
     _project_hermitian_pullback(Δ)
