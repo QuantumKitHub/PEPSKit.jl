@@ -216,8 +216,13 @@ end
 # Adjoint of an edge tensor, but permutes the physical spaces back into the codomain.
 # Intuitively, this conjugates a tensor and then reinterprets its 'direction' as an edge tensor.
 function _dag(A::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
-    return permute(A', ((1, (3:(N + 1))...), (2,)))
+    return permute(A', _dag_indices(A))
 end
+# tdst = β * tdst + α * _dag(A)
+function _dag!(tdst, A::AbstractTensorMap{T, S, N, 1}, α::Number, β::Number) where {T, S, N}
+    return permute!(tdst, A', _dag_indices(A), α, β)
+end
+_dag_indices(::AbstractTensorMap{T, S, N, 1}) where {T, S, N} = ((1, (3:(N + 1))...), (2,))
 
 function physical_flip(A::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     return flip(A, 2:N)
@@ -242,8 +247,7 @@ end
 Pullback of `_project_hermitian`. The map is self-adjoint for abelian sectors, but not in general.
 """
 function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
-    Δ´ = _dag(_physical_flip_pullback(Δ))
-    return add!(Δ´, Δ, one(T) / 2, one(T) / 2)
+    return _dag!(scale(Δ, one(T) / 2), _physical_flip_pullback(Δ), one(T) / 2, One())
 end
 
 #
