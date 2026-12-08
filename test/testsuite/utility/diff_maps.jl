@@ -1,5 +1,5 @@
 using Test
-using LinearAlgebra: Diagonal
+using LinearAlgebra: Diagonal, diag
 using ChainRulesCore: rrule, AbstractZero, ZeroTangent
 using ChainRulesTestUtils
 using Adapt, TensorKit, Zygote
@@ -24,19 +24,25 @@ function utility_diff_maps(AT)
 
         @testset "Matrix roots" begin
             V = ComplexSpace(3)
-            values = ComplexF64[2 + im, 2 + im, 4] # Repeated and distinct eigenvalues.
+            # Repeated and distinct eigenvalues
+            values = ComplexF64[2 + im, 2 + im, 4]
+            # allow all elements to vary
             s = adapt(AT, TensorMap(Matrix(Diagonal(values)), V ← V))
-            W = adapt(AT, TensorMap([1.0 2 3; 4 5 6; 7 8 9], V ← V)) # Real cotangent, complex primal.
+            # allow only diagonal elements to vary
+            sdiag = adapt(AT, DiagonalTensorMap(values, V))
+            # real gradient, complex input
+            Welem = [1.0 2 3; 4 5 6; 7 8 9]
+            W = adapt(AT, TensorMap(Welem, V ← V))
             for (root, n) in ((squareroot, 2), (fourthroot, 4))
                 C, back = rrule(root, s)
                 G = back(W)[2]
                 @test C^n ≈ s
-                # Differentiate C^n = s: its adjoint sends the root's pullback back to W.
+                # Differentiate C^n = s: ∑ₖ (C†)^{k} G (C†)^{n-1-k} = W
                 @test sum(C'^k * G * C'^(n - 1 - k) for k in 0:(n - 1)) ≈ W
                 @test back(ZeroTangent())[2] isa AbstractZero
 
-                _, diagonal_back = rrule(root, adapt(AT, DiagonalTensorMap(values, V)))
-                expected = conj.((1 / n) .* values .^ (1 / n - 1)) .* [1, 5, 9]
+                _, diagonal_back = rrule(root, sdiag)
+                expected = conj.((1 / n) .* values .^ (1 / n - 1)) .* diag(Welem)
                 @test diagonal_back(W)[2] ≈ adapt(AT, DiagonalTensorMap(expected, V))
             end
         end

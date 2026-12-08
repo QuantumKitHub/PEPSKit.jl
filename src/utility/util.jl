@@ -2,7 +2,7 @@
 function _elementwise_mult(a₁::AbstractTensorMap, a₂::AbstractTensorMap)
     dst = similar(a₁, promote_type(scalartype(a₁), scalartype(a₂)))
     for (k, b) in blocks(dst)
-        copyto!(b, block(a₁, k) .* block(a₂, k))
+        b .= block(a₁, k) .* block(a₂, k)
     end
     return dst
 end
