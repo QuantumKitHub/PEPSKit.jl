@@ -238,6 +238,7 @@ end
 
 # call it `_project_hermitian` to avoid type piracy with MAK's exported project_hermitian
 function _project_hermitian(E::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    # (E + physical_flip(_dag(E))) / 2, summed and scaled in one step
     E´ = physical_flip(_dag(E))
     return VI.add!!(E´, E, one(T) / 2, one(T) / 2)
 end
@@ -247,6 +248,7 @@ end
 Pullback of `_project_hermitian`. The map is self-adjoint for abelian sectors, but not in general.
 """
 function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    # (Δ + _dag(_physical_flip_pullback(Δ))) / 2, with the sum and scaling done by the permutation in `_dag!`
     return _dag!(scale(Δ, one(T) / 2), _physical_flip_pullback(Δ), one(T) / 2, One())
 end
 
