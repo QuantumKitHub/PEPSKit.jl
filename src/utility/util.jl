@@ -22,35 +22,29 @@ function _maxabs(data::AbstractArray)
     # Largest abs value of `data` (use norm(∘, Inf) to make differentiable)
     return norm(data, Inf)
 end
-_maxabs(s::AbstractTensorMap) = _maxabs(s.data)
 
 """
     sdiag_pow(s, pow::Real; tol::Real=eps(real(scalartype(s)))^(3 / 4))
 
 Compute `s^pow` for a diagonal matrix `s`.
 The result preserves the scalar and storage types of `s`.
+
+!!! warning
+    An arbitrary square matrix `s` is accepted, but its non-diagonal elements are ignored.
 """
 function sdiag_pow(s::DiagonalTensorMap, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4))
     spow = similar(s)
-    spow.data .= _safe_pow.(s.data, pow, tol .* _maxabs(s))
+    spow.data .= _safe_pow.(s.data, pow, tol .* _maxabs(s.data))
     return spow
 end
 function sdiag_pow(
         s::AbstractTensorMap{T, S, 1, 1}, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4)
     ) where {T, S}
-    max_s = _maxabs(s)
-    spow = similar(s)
-    for (k, b) in blocks(s)
-        copyto!(
-            block(spow, k), LinearAlgebra.diagm(_safe_pow.(LinearAlgebra.diag(b), pow, tol .* max_s))
-        )
-    end
-    return spow
+    return TensorMap(sdiag_pow(DiagonalTensorMap(s), pow; tol))
 end
 
-# only detects variations of diagonal elements
 function ChainRulesCore.rrule(
-        ::typeof(sdiag_pow), s::AbstractTensorMap, pow::Real;
+        ::typeof(sdiag_pow), s::DiagonalTensorMap, pow::Real;
         tol::Real = eps(real(scalartype(s)))^(3 / 4),
     )
     spow = sdiag_pow(s, pow; tol)
