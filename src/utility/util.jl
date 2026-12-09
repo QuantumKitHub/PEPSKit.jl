@@ -48,6 +48,7 @@ function sdiag_pow(
     return spow
 end
 
+# only detects variations of diagonal elements
 function ChainRulesCore.rrule(
         ::typeof(sdiag_pow), s::AbstractTensorMap, pow::Real;
         tol::Real = eps(real(scalartype(s)))^(3 / 4),
@@ -62,12 +63,12 @@ function ChainRulesCore.rrule(
     return spow, sdiag_pow_pullback
 end
 
-# Custom roots
-# ------------
+# Custom roots allowing full matrix variations in rrule
+# -----------------------------------------------------
 
-# square root of a diagonal TensorMap, but with complex non-diagonal adjoint
+# square root of a matrix, evaluated at diagonal ones
 squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
-# fourth root of a diagonal TensorMap, but with complex non-diagonal adjoint
+# fourth root of a matrix, evaluated at diagonal ones
 fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
 
 _root_slope(::typeof(squareroot), r, s) = inv(r + s)
@@ -85,12 +86,35 @@ function ChainRulesCore.rrule(
         d = diagview(b)
         block(F, c) .= conj.(_root_slope.(Ref(f), d, transpose(d)))
     end
+    return C, _root_pullback(t, F)
+end
+
+# inverse square root of a matrix, evaluated at diagonal ones
+inv_squareroot(t::AbstractTensorMap) = sdiag_pow(t, -0.5; tol = 0)
+
+function ChainRulesCore.rrule(
+        ::typeof(inv_squareroot), t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
+    C = inv_squareroot(t)
+    F = similar(t, space(t))
+    for (c, b) in blocks(C)
+        d = diagview(b)
+        r = diagview(block(t, c)) .* d # Square roots of the input's diagonal entries.
+        # Differentiate C = inv(sqrt(t)): dC = -C d(sqrt(t)) C.
+        block(F, c) .= conj.(-(d .* transpose(d)) ./ (r .+ transpose(r)))
+    end
+    return C, _root_pullback(t, F)
+end
+
+# build a pullback from a cached conjugated derivative kernel
+function _root_pullback(t::AbstractTensorMap, F::AbstractTensorMap)
     P_t = ProjectTo(t)
-    function root_pullback(ΔC_)
+    function rpb(ΔC_)
         ΔC = unthunk(ΔC_)
         return NoTangent(), ΔC isa AbstractZero ? ΔC : P_t(_elementwise_mult(ΔC, F))
     end
-    return C, root_pullback
+    return rpb
 end
 
 """
