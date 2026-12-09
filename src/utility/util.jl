@@ -146,6 +146,21 @@ function ChainRulesCore.rrule(::typeof(rotr90), a::AbstractMatrix)
     return rotr90(a), rotr90_pullback
 end
 
+"""
+    _iszero_tangent(Δ) -> Bool
+
+Whether `Δ` is the cotangent of an input that did not contribute to the output.
+"""
+_iszero_tangent(Δ) = Δ isa Union{Nothing, AbstractZero}
+"""
+    _entry_tangent(Δs, i...)
+
+The unthunked cotangent of entry `i` of `Δs`, or `nothing` if it is zero.
+"""
+function _entry_tangent(Δs, i...)
+    return _iszero_tangent(Δs) || _iszero_tangent(Δs[i...]) ? nothing : unthunk(Δs[i...])
+end
+
 # TODO: link to Zygote.showgrad once they update documenter.jl
 """
     @showtypeofgrad(x)

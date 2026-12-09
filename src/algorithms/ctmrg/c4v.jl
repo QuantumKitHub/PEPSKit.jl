@@ -186,6 +186,27 @@ function C4vCTMRGEnv(
     return C4vCTMRGEnv(corners, edges)
 end
 
+"""
+    _c4v_env_pullback(Δenv, corner, edge) -> (Δcorner, Δedge)
+
+Pullback of `C4vCTMRGEnv(corner, edge)`. The corner appears once, and the edge appears as it is in
+the north and east edges and flipped in the south and west edges. Entries the cost function did
+not touch come back as `nothing` or `AbstractZero` and count as zero.
+"""
+function _c4v_env_pullback(Δenv, corner, edge)
+    _iszero_tangent(Δenv) && return zerovector(corner), zerovector(edge)
+    # cotangent of `x` from the entry of `Δs` in direction `dir`, pulled back through `f`
+    function entry_tangent(Δs, dir, x, f = identity)
+        Δ = _entry_tangent(Δs, dir)
+        return isnothing(Δ) ? zerovector(x) : f(Δ)
+    end
+    ΔC = entry_tangent(Δenv.corners, NORTHWEST, corner)
+    ΔE = entry_tangent(Δenv.edges, NORTH, edge) + entry_tangent(Δenv.edges, EAST, edge) +
+        entry_tangent(Δenv.edges, SOUTH, edge, _physical_flip_pullback) +
+        entry_tangent(Δenv.edges, WEST, edge, _physical_flip_pullback)
+    return ΔC, ΔE
+end
+
 #
 ## utility
 #
@@ -195,17 +216,40 @@ end
 # Adjoint of an edge tensor, but permutes the physical spaces back into the codomain.
 # Intuitively, this conjugates a tensor and then reinterprets its 'direction' as an edge tensor.
 function _dag(A::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
-    return permute(A', ((1, (3:(N + 1))...), (2,)))
+    return permute(A', _dag_indices(A))
 end
+# tdst = β * tdst + α * _dag(A)
+function _dag!(tdst, A::AbstractTensorMap{T, S, N, 1}, α::Number, β::Number) where {T, S, N}
+    return permute!(tdst, A', _dag_indices(A), α, β)
+end
+_dag_indices(::AbstractTensorMap{T, S, N, 1}) where {T, S, N} = ((1, (3:(N + 1))...), (2,))
 
 function physical_flip(A::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     return flip(A, 2:N)
 end
+"""
+    _physical_flip_pullback(Δ)
+
+Pullback of `physical_flip`.
+"""
+function _physical_flip_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    return flip(Δ, 2:N; inv = true)
+end
 
 # call it `_project_hermitian` to avoid type piracy with MAK's exported project_hermitian
 function _project_hermitian(E::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
-    E´ = (E + physical_flip(_dag(E))) / 2
-    return E´
+    # (E + physical_flip(_dag(E))) / 2, summed and scaled in one step
+    E´ = physical_flip(_dag(E))
+    return VI.add!!(E´, E, one(T) / 2, one(T) / 2)
+end
+"""
+    _project_hermitian_pullback(Δ)
+
+Pullback of `_project_hermitian`. The map is self-adjoint for abelian sectors, but not in general.
+"""
+function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    # (Δ + _dag(_physical_flip_pullback(Δ))) / 2, with the sum and scaling done by the permutation in `_dag!`
+    return _dag!(scale(Δ, one(T) / 2), _physical_flip_pullback(Δ), one(T) / 2, One())
 end
 
 #

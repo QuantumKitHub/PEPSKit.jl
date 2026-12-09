@@ -461,21 +461,36 @@ function implicit_gradient(∂E∂x, ∂F∂x, ∂F∂p, y₀, alg::KrylovKit.Li
     return (-1) * ∂F∂p(y)
 end
 
+"""
+    characteristic_residual_norms(projector_alg, F, x)
+
+The norms of the characteristic equations `F` at their root, with the preconditioner of the
+projector equations undone so that all are of the order of the convergence error.
+"""
+function characteristic_residual_norms(::Union{HalfInfiniteProjector, FullInfiniteProjector}, F, s)
+    F1, F2, F3, F4, F5 = F
+    return norm(F1), norm(F2), norm(map(*, F3, s)), norm(F4), norm(map(*, s, F5))
+end
+function characteristic_residual_norms(::C4vEighProjector, F, C)
+    F1, F2, F3 = F
+    return norm(F1), norm(F2), norm(F3 * real(DiagonalTensorMap(C)))
+end
+function characteristic_residual_norms(::C4vQRProjector, F, C)
+    F1, F2, F3 = F
+    return norm(F1), norm(F2), norm(F3 * C)
+end
+
 ## C4vCTMRG gradient through implicit differentiation
 
-function _rrule(
-        gradmode::ImplicitGradient,
-        config::RuleConfig,
-        ::typeof(MPSKit.leading_boundary),
-        envinit::C4vCTMRGEnv,
-        state,
-        alg::C4vCTMRG;
-        allocator = scheduler_allocator(state)
-    )
-    _check_algorithm_combination(alg, gradmode)
+"""
+    _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
+        -> (; env_fixed, info, C, E, U, UL)
 
-    env, = leading_boundary(envinit, state, alg; allocator)
-
+The root of the C4v characteristic equations at the converged environment `env`: the gauge-fixed
+environment `env_fixed`, its corner `C` and edge `E`, and the gauge-fixed projector `U` with its
+null space `UL`.
+"""
+function _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
     # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
     alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
     alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
@@ -492,36 +507,39 @@ function _rrule(
     # get the projector nullspace
     UL = left_null(U)
 
-    # instantiate the differentiable variables corresponding to the intermediate projector of the contraction algorithm
-    u = zeros(storagetype(U), space(UL, numind(UL))' ← space(U, numind(U))')
+    return (; env_fixed, info, C, E, U, UL)
+end
 
-    # prepare pullback of C4v CTMRG environment constructor (artefact of reusing asymmetric environment type for C4v symmetric contraction)
-    _, c4v_env_vjp = rrule_via_ad(config, C4vCTMRGEnv, C, E)
-
-    # Two tapes: the linear solve only uses the environment cotangents, so reading the
-    # sandwich through `constant_site` leaves the ket and bra cotangents unforced. The state
-    # pullback runs once, after the solve, and gets its own tape.
-    F_tracked = generate_symmetric_characteristic_equation(
-        C, E, U, UL, allocator; projector_alg = alg.projector_alg
+function _rrule(
+        gradmode::ImplicitGradient,
+        config::RuleConfig,
+        ::typeof(MPSKit.leading_boundary),
+        envinit::C4vCTMRGEnv,
+        state,
+        alg::C4vCTMRG;
+        allocator = scheduler_allocator(state)
     )
-    F_untracked = generate_symmetric_characteristic_equation(
-        C, E, U, UL, allocator; projector_alg = alg.projector_alg, getsite = constant_site
+    _check_algorithm_combination(alg, gradmode)
+
+    env, = leading_boundary(envinit, state, alg; allocator)
+
+    (; env_fixed, info, C, E, U, UL) = _c4v_characteristic_root(state, env, alg, allocator)
+
+    # hand-written pullbacks of the characteristic equations at their root
+    F, vjp_env, vjp_state = c4v_characteristic_pullbacks(
+        InfiniteSquareNetwork(state), C, E, U, UL, allocator; projector_alg = alg.projector_alg
     )
-    network = InfiniteSquareNetwork(state)
 
-    F_environment(C′, E′, u′) = F_untracked(network, C′, E′, u′)
-    F_full(A, C′, E′, u′) = F_tracked(InfiniteSquareNetwork(A), C′, E′, u′)
-
-    _, F_vjp_environment = rrule_via_ad(config, F_environment, C, E, u)
-    _, F_vjp_full = rrule_via_ad(config, F_full, state, C, E, u)
-    vjp_env(x) = F_vjp_environment(x)[2:end] # environment and isometry pullback
-    vjp_state(x) = F_vjp_full(x)[2] # state pullback
+    # check if characteristic equations are actually satisfied
+    F_nrms = characteristic_residual_norms(alg.projector_alg, F, C)
+    any(F_nrms .> 1.0e2 * alg.tol) &&
+        @warn "Characteristic equations not satisfied, still using the gradient: $F_nrms"
 
     function leading_boundary_implicit_pullback((_Δenv, _Δinfo))
         Δenv, Δinfo = unthunk(_Δenv), unthunk(_Δinfo)
 
-        # accumulate adjoints from all corners & edges through _c4v_env constructor
-        _, ΔC, ΔE = c4v_env_vjp(Δenv)
+        # accumulate adjoints from all corners & edges through the C4vCTMRGEnv constructor
+        ΔC, ΔE = _c4v_env_pullback(Δenv, C, E)
 
         # apply Hermitian projectors to edge and corner cotangents
         ΔE = _project_hermitian(ΔE)
@@ -596,6 +614,57 @@ function absorb_inverse_roots(
     return normalize.(C′), normalize.(E′)
 end
 
+"""
+    absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator) -> (ΔC, ΔE, ΔS)
+
+Pullback of `absorb_inverse_roots` at `(C, E, S)`: maps the cotangents `(ΔC′, ΔE′)` of the
+normalized corners and edges to those of `(C, E, S)`. Entries the cost function did not touch
+count as zero.
+"""
+function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
+    is = map(inv, S)
+    isqS = map(squareroot, is)
+    ΔisqS = map(zerovector, isqS)
+    nrows, ncols = size(C)[2:3]
+    # adjoint of y = x / norm(x), as the `normalize` rrule of
+    # https://github.com/QuantumKitHub/TensorKit.jl/pull/637
+    normalize_pullback(Δy, x) = (n = norm(x); y = x / n; (Δy - y * real(dot(y, Δy))) / n)
+
+    ΔC = map(eachcoordinate(C)) do co
+        Δy = _entry_tangent(ΔC′, co...)
+        isnothing(Δy) && return zerovector(C[co...])
+        # C′ = normalize(L * C * R)
+        co′ = _prev_coordinate(co, nrows, ncols)
+        L = isqS[co′...]
+        R = isqS[co...]
+        Cc = C[co...]
+        Δx = normalize_pullback(Δy, L * Cc * R)
+        add!(ΔisqS[co′...], Δx * (Cc * R)')
+        add!(ΔisqS[co...], (L * Cc)' * Δx)
+        return L' * Δx * R'
+    end
+    ΔE = map(eachcoordinate(E)) do co
+        Δy = _entry_tangent(ΔE′, co...)
+        isnothing(Δy) && return zerovector(E[co...])
+        # E′ = normalize(absorb_right(absorb_left(E, L), R)),
+        # absorb_right(M, R) = M * twistdual(R, 1)
+        co′ = _edge_sinv_indices(co, nrows, ncols)
+        L = isqS[co′...]
+        R = isqS[co...]
+        M = absorb_left(E[co...], L)
+        Δx = normalize_pullback(Δy, absorb_right(M, R))
+        add!(ΔisqS[co...], twistdual(M' * Δx, 1))
+        ΔEc, ΔL = _absorb_left_pullback(Δx * twistdual(R, 1)', E[co...], L, allocator)
+        add!(ΔisqS[co′...], ΔL)
+        return ΔEc
+    end
+    # isqS = squareroot(is), is = inv(S)
+    ΔS = map(is, isqS, ΔisqS) do i, q, Δq
+        return _inv_pullback(_squareroot_pullback(Δq, q, i), i)
+    end
+    return ΔC, ΔE, ΔS
+end
+
 # unit cell indices for absorbing square roots of S or S⁻¹ into corners and edges
 function _edge_sinv_indices(coordinate, nrows, ncols)
     dir, r, c = coordinate
@@ -611,19 +680,15 @@ function _edge_sinv_indices(coordinate, nrows, ncols)
     return (dir, r, c)
 end
 
-# characteristic equation for asymmetric simultaneous CTMRG with generic unit cells and sparse SVD,
-# i.e. where computation of the pullback requires solving a Sylvester equation for dU and dV
-function PEPSKit._rrule(
-        gradmode::ImplicitGradient,
-        config::RuleConfig,
-        ::typeof(MPSKit.leading_boundary),
-        envinit::AbstractCTMRGEnv,
-        state,
-        alg::SimultaneousCTMRG{<:HalfInfiniteProjector};
-        allocator = scheduler_allocator(state)
-    )
-    env, = leading_boundary(envinit, state, alg; allocator)
+"""
+    _halfinfinite_characteristic_root(state, env, alg::SimultaneousCTMRG, allocator)
+        -> (; info, C̃, Ẽ, s, U, V, is)
 
+The root of the half-infinite characteristic equations at the converged environment `env`: the
+corners `C̃` and edges `Ẽ` with the inverse roots of the singular values removed, the singular
+values `s` and their inverses `is`, and the gauge-fixed isometries `U` and `V`.
+"""
+function _halfinfinite_characteristic_root(state, env, alg::SimultaneousCTMRG, allocator)
     # gauge-fix SVD isometries
     alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
     env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
@@ -641,40 +706,41 @@ function PEPSKit._rrule(
     C̃, Ẽ = remove_inverse_roots(env.corners, env.edges, S)
     # which is fine as long as we pretend we did the absorption as the last step in the
     # forward pass, and then explicitly backpropagate through that in the pullback here
-    _, absorb_inverse_roots_vjp = rrule_via_ad(config, absorb_inverse_roots, C̃, Ẽ, s)
+    is = sdiag_pow.(s, -1) # also treat them as general complex tensors
+
+    return (; info, C̃, Ẽ, s, U, V, is)
+end
+
+# characteristic equation for asymmetric simultaneous CTMRG with generic unit cells and sparse SVD,
+# i.e. where computation of the pullback requires solving a Sylvester equation for dU and dV
+function PEPSKit._rrule(
+        gradmode::ImplicitGradient,
+        config::RuleConfig,
+        ::typeof(MPSKit.leading_boundary),
+        envinit::AbstractCTMRGEnv,
+        state,
+        alg::SimultaneousCTMRG{<:HalfInfiniteProjector};
+        allocator = scheduler_allocator(state)
+    )
+    env, = leading_boundary(envinit, state, alg; allocator)
+
+    (; info, C̃, Ẽ, s, U, V, is) = _halfinfinite_characteristic_root(state, env, alg, allocator)
 
     # variables of the characteristic equations, living in the full projector spaces and
     # constrained to the orthogonal complements of the isometries inside the characteristic
     # equations
     u = zerovector.(U)
     v = zerovector.(V)
-    is = sdiag_pow.(s, -1) # also treat them as general complex tensors
 
-    # Two tapes: the linear solve only uses the environment cotangents, so reading the
-    # sandwiches through `constant_site` leaves the ket and bra cotangents unforced. The
-    # state pullback runs once, after the solve, and gets its own tape.
-    F_tracked = generate_halfinfinite_characteristic_equation(is, U, V, allocator)
-    F_untracked = generate_halfinfinite_characteristic_equation(
-        is, U, V, allocator; getsite = constant_site
+    # hand-written pullbacks of the characteristic equations at their root
+    F, vjp_env, vjp_state = halfinfinite_characteristic_pullbacks(
+        InfiniteSquareNetwork(state), C̃, Ẽ, s, U, V, is, allocator
     )
-    network = InfiniteSquareNetwork(state)
-
-    F_environment(C′, E′, u′, s′, v′) = F_untracked(network, C′, E′, u′, s′, v′)
-    function F_full(A, C′, E′, u′, s′, v′)
-        return F_tracked(InfiniteSquareNetwork(A), C′, E′, u′, s′, v′)
-    end
 
     # check if characteristic equations are actually satisfied
-    FS = F_environment(C̃, Ẽ, u, s, v)
-    F_nrms = norm.(FS)
+    F_nrms = characteristic_residual_norms(alg.projector_alg, F, s)
     any(F_nrms .> 1.0e2 * alg.tol) &&
         @warn "Characteristic equations not satisfied, still using the gradient: $F_nrms"
-
-    # get the partial gradients of the characteristic equations
-    _, F_vjp_environment = rrule_via_ad(config, F_environment, C̃, Ẽ, u, s, v)
-    _, F_vjp_full = rrule_via_ad(config, F_full, state, C̃, Ẽ, u, s, v)
-    vjp_env(x) = F_vjp_environment(x)[2:end] # environment and SVD pullback
-    vjp_state(x) = F_vjp_full(x)[2] # state pullback
 
     function leading_boundary_characteristic_pullback((_Δenv, _Δinfo))
         # unpack incoming cotangents
@@ -682,7 +748,7 @@ function PEPSKit._rrule(
 
         # apply pullback of the dummy inverse root absorption to get adjoints of modified
         # corners and edges and singular values
-        _, ΔC̃, ΔẼ, Δs = absorb_inverse_roots_vjp((Δenv.corners, Δenv.edges))
+        ΔC̃, ΔẼ, Δs = absorb_inverse_roots_pullback(Δenv.corners, Δenv.edges, C̃, Ẽ, s, allocator)
 
         # U and V should have zero cotangents
         Δu = zerovector.(u)
