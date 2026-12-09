@@ -59,9 +59,10 @@ function _term_eltype(terms)
 end
 
 # `terms` may be a generator (`real`, `imag` and `*` build one), so collect before the
-# two passes over it.
+# two passes over it. Factor scalars are promoted first so that the element type is inferred
+# from the terms as they will be stored, not from their (possibly wider) inputs.
 function LocalOperator(lattice, terms)
-    collected = collect(terms)
+    collected = [inds => _promote_term_scalars(term) for (inds, term) in terms]
     return LocalOperator{_term_eltype(collected)}(lattice, collected)
 end
 LocalOperator(lattice, terms::Pair...) = LocalOperator(lattice, terms)
@@ -69,8 +70,10 @@ LocalOperator(lattice, terms::Pair...) = LocalOperator(lattice, terms)
 """
 Promote tensor factors to a common scalar type, reusing vectors whose element type already specifies one.
 """
+_promote_term_scalars(term) = term
 _promote_term_scalars(term::AbstractVector{<:AbstractTensorMap{T}}) where {T <: Number} = term
 function _promote_term_scalars(term::AbstractVector)
+    isempty(term) && return term # left for `add_term!` to reject
     T = promote_type(map(scalartype, term)...)
     return map(t -> scalartype(t) === T ? t : VI.scale(t, one(T)), term)
 end
