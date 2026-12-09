@@ -1,8 +1,8 @@
 # Element-wise multiplication of TensorMaps respecting block structure
 function _elementwise_mult(a₁::AbstractTensorMap, a₂::AbstractTensorMap)
-    dst = similar(a₁)
+    dst = similar(a₁, promote_type(scalartype(a₁), scalartype(a₂)))
     for (k, b) in blocks(dst)
-        copyto!(b, block(a₁, k) .* block(a₂, k))
+        b .= block(a₁, k) .* block(a₂, k)
     end
     return dst
 end
@@ -22,34 +22,29 @@ function _maxabs(data::AbstractArray)
     # Largest abs value of `data` (use norm(∘, Inf) to make differentiable)
     return norm(data, Inf)
 end
-_maxabs(s::AbstractTensorMap) = _maxabs(s.data)
 
 """
     sdiag_pow(s, pow::Real; tol::Real=eps(real(scalartype(s)))^(3 / 4))
 
 Compute `s^pow` for a diagonal matrix `s`.
 The result preserves the scalar and storage types of `s`.
+
+!!! warning
+    An arbitrary square matrix `s` is accepted, but its non-diagonal elements are ignored.
 """
 function sdiag_pow(s::DiagonalTensorMap, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4))
     spow = similar(s)
-    spow.data .= _safe_pow.(s.data, pow, tol .* _maxabs(s))
+    spow.data .= _safe_pow.(s.data, pow, tol .* _maxabs(s.data))
     return spow
 end
 function sdiag_pow(
         s::AbstractTensorMap{T, S, 1, 1}, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4)
     ) where {T, S}
-    max_s = _maxabs(s)
-    spow = similar(s)
-    for (k, b) in blocks(s)
-        copyto!(
-            block(spow, k), LinearAlgebra.diagm(_safe_pow.(LinearAlgebra.diag(b), pow, tol .* max_s))
-        )
-    end
-    return spow
+    return TensorMap(sdiag_pow(DiagonalTensorMap(s), pow; tol))
 end
 
 function ChainRulesCore.rrule(
-        ::typeof(sdiag_pow), s::AbstractTensorMap, pow::Real;
+        ::typeof(sdiag_pow), s::DiagonalTensorMap, pow::Real;
         tol::Real = eps(real(scalartype(s)))^(3 / 4),
     )
     spow = sdiag_pow(s, pow; tol)
@@ -60,6 +55,60 @@ function ChainRulesCore.rrule(
         return (ChainRulesCore.NoTangent(), _elementwise_mult(c̄, spow_minus1_conj), ChainRulesCore.NoTangent())
     end
     return spow, sdiag_pow_pullback
+end
+
+# Custom roots allowing full matrix variations in rrule
+# -----------------------------------------------------
+
+# square root of a matrix, evaluated at diagonal ones
+squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
+# fourth root of a matrix, evaluated at diagonal ones
+fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
+
+_root_slope(::typeof(squareroot), r, s) = inv(r + s)
+_root_slope(::typeof(fourthroot), r, s) = inv((r + s) * (r^2 + s^2))
+
+function ChainRulesCore.rrule(
+        f::Union{typeof(squareroot), typeof(fourthroot)},
+        t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
+    C = f(t)
+    # Cache a full kernel even for diagonal storage; ProjectTo restores the input's tangent space.
+    F = similar(t, space(t))
+    for (c, b) in blocks(C)
+        d = diagview(b)
+        block(F, c) .= conj.(_root_slope.(Ref(f), d, transpose(d)))
+    end
+    return C, _root_pullback(t, F)
+end
+
+# inverse square root of a matrix, evaluated at diagonal ones
+inv_squareroot(t::AbstractTensorMap) = sdiag_pow(t, -0.5; tol = 0)
+
+function ChainRulesCore.rrule(
+        ::typeof(inv_squareroot), t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
+    C = inv_squareroot(t)
+    F = similar(t, space(t))
+    for (c, b) in blocks(C)
+        d = diagview(b)
+        r = diagview(block(t, c)) .* d # Square roots of the input's diagonal entries.
+        # Differentiate C = inv(sqrt(t)): dC = -C d(sqrt(t)) C.
+        block(F, c) .= conj.(-(d .* transpose(d)) ./ (r .+ transpose(r)))
+    end
+    return C, _root_pullback(t, F)
+end
+
+# build a pullback from a cached conjugated derivative kernel
+function _root_pullback(t::AbstractTensorMap, F::AbstractTensorMap)
+    P_t = ProjectTo(t)
+    function rpb(ΔC_)
+        ΔC = unthunk(ΔC_)
+        return NoTangent(), ΔC isa AbstractZero ? ΔC : P_t(_elementwise_mult(ΔC, F))
+    end
+    return rpb
 end
 
 """
