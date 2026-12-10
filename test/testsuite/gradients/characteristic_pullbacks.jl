@@ -4,7 +4,7 @@ using LinearAlgebra
 using PEPSKit
 using TensorKit
 using Zygote
-using ChainRulesCore: rrule, ProjectTo
+using ChainRulesCore: rrule_via_ad, ProjectTo
 include("gradient_utility.jl")
 using PEPSKit: halfinfinite_characteristic_pullbacks, c4v_characteristic_pullbacks,
     _halfinfinite_characteristic_root, _c4v_characteristic_root, _c4v_corner_inverse,
@@ -25,10 +25,13 @@ randlike(x::AbstractTensorMap) = randn(scalartype(x), space(x))
 randlike(x::AbstractArray) = map(randlike, x)
 
 function compare_pullbacks(vjp_env, vjp_state, pb_env, pb_full, ΔF)
-    for (h, a) in zip(vjp_env(ΔF), pb_env(ΔF))
+    env, state = vjp_env(ΔF), vjp_state(ΔF)
+    # A later Krylov matvec must leave both saved cotangents intact.
+    vjp_env(map(x -> 2 * x, ΔF))
+    for (h, a) in zip(env, pb_env(ΔF))
         @test gradient_error(h, a) < pullback_tol
     end
-    @test gradient_error(vjp_state(ΔF).A, pb_full(ΔF)[1].A) < pullback_tol
+    @test gradient_error(state.A, pb_full(ΔF)[1].A) < pullback_tol
     return nothing
 end
 
@@ -36,7 +39,7 @@ end
 # the matrix roots at a positive diagonal argument
 function test_root_rrule(f, fref, t; h = 1.0e-5)
     dense(x) = x isa DiagonalTensorMap ? TensorMap(x) : x
-    y, pb = rrule(f, t)
+    y, pb = rrule_via_ad(Zygote.ZygoteRuleConfig(), f, t)
     Δy = randlike(dense(y))
     Δt = dense(pb(Δy)[2])
     δ = dense(ProjectTo(t)(randlike(dense(t))))

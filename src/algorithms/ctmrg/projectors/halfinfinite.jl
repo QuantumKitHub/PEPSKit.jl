@@ -45,8 +45,13 @@ using the specified `alg`.
 function compute_projector(enlarged_corners, alg::HalfInfiniteProjector, allocator)
     # SVD half-infinite environment
     halfinf = half_infinite_environment(enlarged_corners...)
+    return _svd_projectors(halfinf, enlarged_corners..., alg, allocator)
+end
+
+"""Factor an enlarged environment and contract its balanced left and right projectors."""
+function _svd_projectors(environment, left, right, alg, allocator)
     svd_alg = decomposition_algorithm(alg)
-    U, S, V, truncation_error = svd_trunc!(normalize(halfinf), svd_alg)
+    U, S, V, truncation_error = svd_trunc!(normalize(environment), svd_alg)
 
     # get some decomposition info
     truncation_error = truncation_error / norm(S) # normalize truncation error
@@ -59,6 +64,6 @@ function compute_projector(enlarged_corners, alg::HalfInfiniteProjector, allocat
         end
     end
 
-    P_left, P_right = contract_projectors(U, S, V, enlarged_corners..., allocator)
+    P_left, P_right = contract_projectors(U, S, V, left, right, allocator)
     return (P_left, P_right), (; U, S, V, truncation_error)
 end

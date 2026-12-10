@@ -298,53 +298,44 @@ function _get_pullback_gauge_tol(Δ, verbosity::Int)
     end
 end
 
-# eigh_trunc! rrule wrapping MatrixAlgebraKit's eigh_pullback!
-# https://github.com/QuantumKitHub/MatrixAlgebraKit.jl/blob/b76c7bb60014ecfead6925d0df6cb4b8d7c2668a/src/pullbacks/eigh.jl#L34
-function ChainRulesCore.rrule(
-        ::typeof(eigh_trunc!),
-        t::AbstractTensorMap,
-        alg::EighAdjoint{<:TruncatedAlgorithm{<:MatrixAlgebraKit.Algorithm}, <:FullPullback}
-    )
-
-    D, V = eigh_full(t; alg.fwd_alg.alg)
-    (D̃, Ṽ), inds = truncate(eigh_trunc!, (D, V), alg.fwd_alg.trunc)
-    truncerror = truncation_error(diagview(D), inds)
-
-    function eigh_trunc!_full_pullback((ΔD, ΔV))
-        ΔDV = map(unthunk, (ΔD, ΔV))
-        Δt = eigh_pullback!(
-            zeros(storagetype(t), space(t)), t, (D, V), ΔDV, inds;
-            gauge_atol = _get_pullback_gauge_tol(ΔDV, alg.rrule_alg.verbosity), degeneracy_atol = alg.rrule_alg.degeneracy_atol,
-        )
-        return NoTangent(), Δt, NoTangent()
-    end
-    function eigh_trunc!_full_pullback(::Tuple{ZeroTangent, ZeroTangent})
-        return NoTangent(), ZeroTangent(), NoTangent()
-    end
-
-    return (D̃, Ṽ, truncerror), eigh_trunc!_full_pullback
+"""Compute and truncate a single dense Hermitian eigendecomposition."""
+function _split_full(A, alg::EighAdjoint)
+    full = eigh_full(A; alg.fwd_alg.alg)
+    kept, inds = truncate(eigh_trunc!, full, alg.fwd_alg.trunc)
+    return full, kept, inds, truncation_error(diagview(full[1]), inds)
 end
 
-# eigh_trunc! rrule wrapping MatrixAlgebraKit's eigh_trunc_pullback! (also works for IterEigh)
-# https://github.com/QuantumKitHub/MatrixAlgebraKit.jl/blob/b76c7bb60014ecfead6925d0df6cb4b8d7c2668a/src/pullbacks/eigh.jl#L113
-function ChainRulesCore.rrule(
-        ::typeof(eigh_trunc!),
-        t,
-        alg::EighAdjoint{F, R}
-    ) where {F, R <: TruncPullback}
-    D, V, truncerror = eigh_trunc(t, alg)
+"""Adapt a factor VJP to ChainRules, ignoring the truncation-error diagnostic."""
+function _factor_pullback(vjp, n::Val)
+    function pullback(seed)
+        seed = unthunk(seed)
+        seed isa AbstractZero && return NoTangent(), seed, NoTangent()
+        parts = ntuple(i -> unthunk(seed[i]), n)
+        dA = all(x -> x isa AbstractZero, parts) ? ZeroTangent() : vjp(parts...)
+        return NoTangent(), dA, NoTangent()
+    end
+    return pullback
+end
 
-    function eigh_trunc!_trunc_pullback((ΔD, ΔV))
-        ΔDV = map(unthunk, (ΔD, ΔV))
-        Δf = eigh_trunc_pullback!(
-            zeros(storagetype(t), space(t)), t, (D, V), ΔDV;
-            gauge_atol = _get_pullback_gauge_tol(ΔDV, alg.rrule_alg.verbosity), degeneracy_atol = alg.rrule_alg.degeneracy_atol,
+"""Apply a MatrixAlgebraKit factor pullback with PEPSKit's gauge and degeneracy tolerances."""
+function _matrix_pullback(f!, A, factors, solver, indices...)
+    return _factor_pullback(Val(length(factors))) do parts...
+        f!(
+            zeros(storagetype(A), space(A)), A, factors, parts, indices...;
+            gauge_atol = _get_pullback_gauge_tol(parts, solver.verbosity), solver.degeneracy_atol
         )
-        return NoTangent(), Δf, NoTangent()
     end
-    function eigh_trunc!_trunc_pullback(::Tuple{ZeroTangent, ZeroTangent})
-        return NoTangent(), ZeroTangent(), NoTangent()
-    end
+end
 
-    return (D, V, truncerror), eigh_trunc!_trunc_pullback
+function ChainRulesCore.rrule(
+        ::typeof(eigh_trunc!), t::AbstractTensorMap,
+        alg::EighAdjoint{<:TruncatedAlgorithm{<:MatrixAlgebraKit.Algorithm}, <:FullPullback}
+    )
+    full, kept, inds, err = _split_full(t, alg)
+    return (kept..., err), _matrix_pullback(eigh_pullback!, t, full, alg.rrule_alg, inds)
+end
+
+function ChainRulesCore.rrule(::typeof(eigh_trunc!), t, alg::EighAdjoint{F, <:TruncPullback}) where {F}
+    result = eigh_trunc(t, alg)
+    return result, _matrix_pullback(eigh_trunc_pullback!, t, result[1:2], alg.rrule_alg)
 end

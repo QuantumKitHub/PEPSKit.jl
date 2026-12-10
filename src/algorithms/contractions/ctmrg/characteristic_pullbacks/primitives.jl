@@ -14,6 +14,7 @@ dual, and on the legs `always` regardless of duality. Returns `B` itself when no
 otherwise a temporary from `allocator` recorded in `temps`.
 """
 function _twist_for_adjoint!(temps, B, allocator; contracted = (), open = (), always = ())
+    BraidingStyle(sectortype(B)) isa Bosonic && return B
     inds = vcat(
         filter(i -> !isdual(space(B, i)), collect(contracted)),
         filter(i -> isdual(space(B, i)), collect(open)),
@@ -42,6 +43,12 @@ function _temp!(temps, X, allocator, TX = scalartype(X))
     push!(temps, t)
     return t
 end
+
+"""Allocate zero cotangents for intermediate tensors within the current allocator checkpoint."""
+function _temp_zeros_like!(temps, X, allocator, T = scalartype(first(X)))
+    return map(x -> zerovector!(_temp!(temps, x, allocator, T)), X)
+end
+
 """
     _temp_contract!(temps, T, A, pA, conjA, B, pB, conjB, pAB, allocator) -> t
 
@@ -102,31 +109,27 @@ end
 # the legs 2 (ket) and 3 (bra) of a cotangent whose ket and bra leg `k`, respectively, is not dual
 _sandwich_nondual_legs(A, Ā, k) = filter(i -> !isdual(space(i == 2 ? A : Ā, k)), [2, 3])
 
-"""
-    _absorb_left_pullback(Δ, A, X, allocator) -> (ΔA, ΔX)
-
-Pullback of `Y = absorb_left(A, X)` for the cotangent `Δ` of `Y`.
-"""
-function _absorb_left_pullback(Δ, A, X, allocator)
-    ΔA = absorb_left(Δ, X')
+"""Pull back `absorb_left(A, X)` and accumulate the weight cotangent when `ΔX` is supplied."""
+function _absorb_left_pullback!(ΔX, Δ, A, X, allocator)
+    Xd = X'
+    @tensor allocator = allocator ΔA[a b c; x] := Xd[a; a′] * Δ[a′ b c; x]
+    isnothing(ΔX) && return ΔA
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     At = _twist_for_adjoint!(temps, A, allocator; contracted = (1,), open = 2:numind(A))
-    @tensor allocator = allocator ΔX[a; a′] := Δ[a b c; x] * conj(At[a′ b c; x])
+    @tensor allocator = allocator ΔX[a; a′] += Δ[a b c; x] * conj(At[a′ b c; x])
     _release!(allocator, cp, temps)
-    return ΔA, ΔX
+    return ΔA
 end
-"""
-    _absorb_right_pullback(Δ, A, X, allocator) -> (ΔA, ΔX)
-
-Pullback of `Y = absorb_right(A, X)`, for a `(1, N)` map `A`, for the cotangent `Δ` of `Y`.
-"""
-function _absorb_right_pullback(Δ, A, X, allocator)
-    ΔA = absorb_right(Δ, X')
+"""Pull back `absorb_right(A, X)` for a right projector and accumulate the weight cotangent when `ΔX` is supplied."""
+function _absorb_right_pullback!(ΔX, Δ, A, X, allocator)
+    Xd = X'
+    @tensor allocator = allocator ΔA[x; a b c] := Δ[x; a′ b c] * Xd[a′; a]
+    isnothing(ΔX) && return ΔA
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     At = _twist_for_adjoint!(temps, A, allocator; contracted = (2,), open = (1, 3:numind(A)...))
-    @tensor allocator = allocator ΔX[a′; a] := conj(At[x; a′ b c]) * Δ[x; a b c]
+    @tensor allocator = allocator ΔX[a′; a] += conj(At[x; a′ b c]) * Δ[x; a b c]
     _release!(allocator, cp, temps)
-    return ΔA, ΔX
+    return ΔA
 end
 
 """
@@ -304,3 +307,14 @@ end
 The cotangents `Δ` projected onto the types of the inputs `X`, elementwise.
 """
 _project_like(Δ, X) = map((d, x) -> ProjectTo(x)(d), Δ, X)
+
+"""Pull back normalization at ``y = x / n``, using `VI.add!!` to reuse an owned cotangent."""
+function _normalize_pullback(Δ, y, n, combine = add)
+    return ProjectTo(y)(scale!(combine(Δ, y, -real(dot(y, Δ))), inv(n)))
+end
+
+"""Pull back normalization when only the unnormalized primal is available."""
+function _normalize_pullback(Δ, x)
+    n = norm(x)
+    return _normalize_pullback(Δ, x / n, n)
+end

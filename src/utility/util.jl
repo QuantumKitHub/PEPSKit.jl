@@ -1,8 +1,8 @@
 # Element-wise multiplication of TensorMaps respecting block structure
 function _elementwise_mult(a₁::AbstractTensorMap, a₂::AbstractTensorMap)
-    dst = similar(a₁)
+    dst = similar(a₁, promote_type(scalartype(a₁), scalartype(a₂)))
     for (k, b) in blocks(dst)
-        copyto!(b, block(a₁, k) .* block(a₂, k))
+        b .= block(a₁, k) .* block(a₂, k)
     end
     return dst
 end
@@ -22,45 +22,127 @@ function _maxabs(data::AbstractArray)
     # Largest abs value of `data` (use norm(∘, Inf) to make differentiable)
     return norm(data, Inf)
 end
-_maxabs(s::AbstractTensorMap) = _maxabs(s.data)
 
 """
     sdiag_pow(s, pow::Real; tol::Real=eps(real(scalartype(s)))^(3 / 4))
 
 Compute `s^pow` for a diagonal matrix `s`.
 The result preserves the scalar and storage types of `s`.
+
+!!! warning
+    An arbitrary square matrix `s` is accepted, but its non-diagonal elements are ignored.
 """
 function sdiag_pow(s::DiagonalTensorMap, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4))
     spow = similar(s)
-    spow.data .= _safe_pow.(s.data, pow, tol .* _maxabs(s))
+    spow.data .= _safe_pow.(s.data, pow, tol .* _maxabs(s.data))
     return spow
 end
 function sdiag_pow(
         s::AbstractTensorMap{T, S, 1, 1}, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4)
     ) where {T, S}
-    max_s = _maxabs(s)
-    spow = similar(s)
-    for (k, b) in blocks(s)
-        copyto!(
-            block(spow, k), LinearAlgebra.diagm(_safe_pow.(LinearAlgebra.diag(b), pow, tol .* max_s))
-        )
-    end
-    return spow
+    return TensorMap(sdiag_pow(DiagonalTensorMap(s), pow; tol))
 end
 
 function ChainRulesCore.rrule(
-        ::typeof(sdiag_pow), s::AbstractTensorMap, pow::Real;
+        ::typeof(sdiag_pow), s::DiagonalTensorMap, pow::Real;
         tol::Real = eps(real(scalartype(s)))^(3 / 4),
     )
     spow = sdiag_pow(s, pow; tol)
-    spow_minus1_conj = scale!(sdiag_pow(s', pow - 1; tol), pow)
+    spow_minus1_conj = iszero(pow) ? zero(s) : scale!(sdiag_pow(s', pow - 1; tol = pow < 0 ? tol : 0), pow)
+    P_s = ProjectTo(s)
     function sdiag_pow_pullback(c̄_)
         c̄ = unthunk(c̄_)
         # pow is a fixed algorithm parameter in PEPSKit, so we omit its derivative.
-        return (ChainRulesCore.NoTangent(), _elementwise_mult(c̄, spow_minus1_conj), ChainRulesCore.NoTangent())
+        return NoTangent(), c̄ isa AbstractZero ? c̄ : P_s(_elementwise_mult(c̄, spow_minus1_conj)), NoTangent()
     end
     return spow, sdiag_pow_pullback
 end
+
+# Custom roots allowing full matrix variations in rrule
+# -----------------------------------------------------
+
+"""Square root of a matrix, evaluated at a diagonal input."""
+squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
+"""Fourth root of a matrix, evaluated at a diagonal input."""
+fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
+
+"""Divided differences of matrix roots, including the equal-eigenvalue limit."""
+_root_slope(::typeof(squareroot), r, s) = inv(r + s)
+_root_slope(::typeof(fourthroot), r, s) = inv((r + s) * (r^2 + s^2))
+
+# Diagonal-only variations use ordinary AD through sdiag_pow.
+@opt_out rrule(::Union{typeof(squareroot), typeof(fourthroot)}, ::DiagonalTensorMap)
+
+function ChainRulesCore.rrule(
+        f::Union{typeof(squareroot), typeof(fourthroot)},
+        t::AbstractTensorMap{T, S, 1, 1}
+    ) where {T, S}
+    domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
+    C = f(t)
+    return C, _root_pullback(t, _root_kernel(f, C))
+end
+
+"""Conjugated divided differences at a cached diagonal matrix root."""
+function _root_kernel(f, C)
+    F = similar(C, space(C))
+    for (c, b) in blocks(C)
+        d = diagview(b)
+        block(F, c) .= conj.(_root_slope.(Ref(f), d, transpose(d)))
+    end
+    return F
+end
+
+"""Inverse square root at a diagonal primal; tol is a relative cutoff, disabled with tol=0."""
+inv_squareroot(t::AbstractTensorMap; tol::Real = eps(real(scalartype(t)))^(3 / 4)) = sdiag_pow(t, -0.5; tol)
+
+"""Divided difference across the inverse-root cutoff, including the zero-support block."""
+function _inv_root_slope(x, y, r, s)
+    if iszero(r) || iszero(s)
+        return r == s ? zero(r) : (r - s) / (x - y)
+    end
+    return -(r * s) / (x * r + y * s)
+end
+
+@opt_out rrule(::typeof(inv_squareroot), ::DiagonalTensorMap; kwargs...)
+
+function ChainRulesCore.rrule(
+        ::typeof(inv_squareroot), t::AbstractTensorMap{T, S, 1, 1};
+        tol::Real = eps(real(scalartype(t)))^(3 / 4)
+    ) where {T, S}
+    domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
+    C = inv_squareroot(t; tol)
+    return C, _root_pullback(t, _root_kernel(inv_squareroot, C, t))
+end
+
+"""Conjugated inverse-root divided differences at the retained spectrum."""
+function _root_kernel(::typeof(inv_squareroot), C, t)
+    F = similar(t, space(t))
+    for (c, b) in blocks(C)
+        x = diagview(block(t, c))
+        d = diagview(b)
+        if any(iszero, d)
+            block(F, c) .= conj.(_inv_root_slope.(x, transpose(x), d, transpose(d)))
+        else
+            r = x .* d # Square roots of the input's diagonal entries.
+            # Differentiate C = inv(sqrt(t)): dC = -C d(sqrt(t)) C.
+            block(F, c) .= conj.(-(d .* transpose(d)) ./ (r .+ transpose(r)))
+        end
+    end
+    return F
+end
+
+"""Build a pullback from a cached conjugated derivative kernel."""
+function _root_pullback(t::AbstractTensorMap, F::AbstractTensorMap)
+    P_t = ProjectTo(t)
+    function rpb(ΔC_)
+        ΔC = unthunk(ΔC_)
+        return NoTangent(), ΔC isa AbstractZero ? ΔC : P_t(_elementwise_mult(ΔC, F))
+    end
+    return rpb
+end
+
+"""Pull back an inverse from its cached value."""
+_inv_pullback(Δ, i) = -(i' * Δ * i')
 
 """
     absorb_s(U::AbstractTensorMap, S::DiagonalTensorMap, V::AbstractTensorMap)
@@ -96,7 +178,7 @@ end
 
 # Check whether diagonals contain degenerate values up to absolute or relative tolerance
 function is_degenerate_spectrum(
-        S; atol::Real = 0, rtol::Real = atol > 0 ? 0 : sqrt(eps(scalartype(S)))
+        S; atol::Real = 0, rtol::Real = atol > 0 ? 0 : sqrt(eps(real(scalartype(S))))
     )
     approx = (x, y) -> isapprox(real(x), real(y); atol, rtol)
     # we need to distinguish vectors in the subspace
