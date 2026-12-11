@@ -37,73 +37,11 @@ function _fp_edge(E, PL, PR, O, allocator)
     return edge, back
 end
 
-"""Cache the ordinary spectral adjoint when the outer solve needs no frame variable."""
-function _fp_factors(A, alg, solver)
-    result, back = alg isa EighAdjoint ? _eigh_pullback_factor(A, alg) : _svd_pullback_factors(A, alg)
-    return result, (z, which, ds...) -> (back(ds...), nothing), nothing
-end
-
-"""Apply one stationary update of the complementary frame equation."""
-function _frame_update!(out, residual, previous, source, weights)
-    mul!(out, residual, previous)
-    for (c, b) in blocks(out)
-        b .= (b .+ block(source, c)) .* transpose(diagview(block(weights, c)))
-    end
-    return out
-end
-
-"""Carry the complementary eigenframe in the outer Krylov solve for a truncated eigh."""
-function _fp_factors(A, alg::EighAdjoint{F, RetainedSubspace{TruncPullback}}, ::KrylovKit.KrylovAlgorithm) where {F}
-    D, U, err = eigh_trunc(A, alg.fwd_alg)
-    residual = mul!(A, U * D, U', -1, 1)
-    weights = similar(D)
-    weights.data .= _support_inv.(D.data)
-    function back(z, ::Val{wrt}, dB, dU) where {wrt}
-        if wrt !== :state
-            source = mul!(dU, U, U' * dU, -1, 1)
-            x, y = similar(z), similar(z)
-            # Four stationary steps precondition the same frame equation z D = source + residual * z.
-            for _ in 1:2
-                _frame_update!(x, residual, z, source, weights)
-                z = _frame_update!(y, residual, x, source, weights)
-            end
-        end
-        return _add_core_cotangent(copy(z), U, project_hermitian(dB)), z
-    end
-    return (copy!(similar(A, space(D)), D), U, err), back, zero(U)
-end
-
-"""Carry the scaled right singular frame in the outer Krylov solve for a truncated SVD."""
-function _fp_factors(A, alg::SVDAdjoint{F, RetainedSubspace{TruncPullback}}, ::KrylovKit.KrylovAlgorithm) where {F}
-    U, S, Vh, err = svd_trunc(A, alg.fwd_alg)
-    residual = mul!(A, U * S, Vh, -1, 1)
-    weights = similar(S)
-    weights.data .= _support_inv.(S.data)
-    function back(z, ::Val{wrt}, dU, dS, dVh) where {wrt}
-        left = mul!(copy(dU), U, U' * dU, -1, 1)
-        X, Y = similar(U), z * weights
-        # X S = left + residual * Y and Y S = right + residual' * X.
-        # Store z = Y S so the outer solver measures the residual in the units of the source.
-        if wrt === :state
-            _frame_update!(X, residual, Y, left, weights)
-        else
-            right = mul!(copy(dVh'), Vh', Vh * dVh', -1, 1)
-            for _ in 1:2
-                _frame_update!(X, residual, Y, left, weights)
-                _frame_update!(Y, residual', X, right, weights)
-            end
-        end
-        B = _svd_core_cotangent(U, S, Vh, dU, dS, dVh)
-        return (_add_core_cotangent(X, U, B), Y'), wrt === :state ? nothing : Y * S
-    end
-    return (U, copy!(similar(A, space(S)), S), Vh, err), back, zero(Vh')
-end
-
 """Cache balanced half-infinite projectors and reuse the retained-subspace SVD adjoint."""
 function _fp_projectors(Q, Qnext, alg, solver)
     H = half_infinite_environment(Q, Qnext)
     n = norm(H)
-    (U, S, V, err), factors, frame = _fp_factors(scale!(H, inv(n)), decomposition_algorithm(alg), solver)
+    (U, S, V, err), factors, frame = _retained_factors(scale!(H, inv(n)), decomposition_algorithm(alg), solver)
     # Use the singular values of H. This rescales each projector by a positive scalar
     # that cancels when the compressed corners and edges are normalized.
     R, bR = rrule(inv_squareroot, n * S)
@@ -112,13 +50,13 @@ function _fp_projectors(Q, Qnext, alg, solver)
     # For fermions the half-infinite contraction twists dual legs on the shared bond.
     _, legs = _twist_for_adjoint_legs(Qnext, (), codomainind(Qnext))
     Xt, Yt = twist(X, legs), twist(Y', legs)
-    function back(dPL, dPR, corner, z, which)
+    function back(dPL, dPR, corner, z, update)
         dX, dY = dPL * R', R' * dPR
         dS = bR(X' * dPL + dPR * Y')[2]
         # The frame gaps were computed for H/n. Only the frame cotangents need 1/n.
         dU = scale!(ProjectTo(U)(Q * dY'), inv(n))
         dV = scale!(ProjectTo(V)(dX' * Qnext), inv(n))
-        (L, Rh), next_frame = factors(z, which, dU, dS, dV)
+        (L, Rh), next_frame = factors(dU, dS, dV, z, update)
         # dH = L * V + U * Rh. Combine terms that share U or V before the large products.
         add!(dY, twist!(Qnext * Rh', legs)')
         add!(dX, twist!(Q' * L, legs))
@@ -202,7 +140,7 @@ function _fp_sweep(config, state::InfinitePEPS, env::CTMRGEnv, alg::Simultaneous
             return c.L * dc
         end
         parts = broadcast(projectors, dPL, dPR, corner_terms, z) do p, dl, dr, dc, frame
-            return p.back(dl, dr, dc, frame, which)
+            return p.back(dl, dr, dc, frame, Val(wrt !== :state))
         end
         for co in coordinates
             prev = _prev_coordinate(co, nr, nc)
@@ -234,7 +172,7 @@ function _fp_sweep(config, state::InfinitePEPS, env::C4vCTMRGEnv, alg::C4vCTMRG{
     nH = norm(H)
     Hn = scale!(H, inv(nH))
     p = _set_decomposition_truncation(alg.projector_alg, truncation_strategy(alg.projector_alg, Hn))
-    (D, U, err), factor, frame = _fp_factors(Hn, decomposition_algorithm(p), solver)
+    (D, U, err), factor, frame = _retained_factors(Hn, decomposition_algorithm(p), solver)
     Eraw, bE = _fp_edge(env.edges[NORTH], U, U', O, allocator)
     Eh = _project_hermitian(Eraw)
     nC, nE = norm(D), norm(Eh)
@@ -245,7 +183,9 @@ function _fp_sweep(config, state::InfinitePEPS, env::C4vCTMRGEnv, alg::C4vCTMRG{
         dC, dy = _c4v_env_pullback(Δ, C, E)
         de, dl, dr, da = bE(_project_hermitian_pullback(_normalize_pullback(dy, E, nE, VI.add!!)), which)
         # C is also the normalized spectrum of H, and U is invariant under positive scaling.
-        X, next_frame = factor(z, which, _normalize_pullback(dC, C, nC * nH), scale!(VI.add!!(dl, dr'), inv(nH)))
+        X, next_frame = factor(
+            _normalize_pullback(dC, C, nC * nH), scale!(VI.add!!(dl, dr'), inv(nH)), z, Val(wrt !== :state)
+        )
         de1, dc, de2, dq = bQ(which) do dH
             project_hermitian!(mul!(dH, X, U'))
         end

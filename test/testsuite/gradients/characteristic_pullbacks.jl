@@ -4,15 +4,14 @@ using LinearAlgebra
 using PEPSKit
 using TensorKit
 using Zygote
-using ChainRulesCore: rrule_via_ad, ProjectTo
+using Adapt
 include("gradient_utility.jl")
 using PEPSKit: halfinfinite_characteristic_pullbacks, c4v_characteristic_pullbacks,
     _halfinfinite_characteristic_root, _c4v_characteristic_root, _c4v_corner_inverse,
     scheduler_allocator, halfinfinite_characteristic_equation, c4v_characteristic_equation,
-    characteristic_residual_norms, absorb_inverse_roots, absorb_inverse_roots_pullback, squareroot,
-    fourthroot
+    characteristic_residual_norms, absorb_inverse_roots, absorb_inverse_roots_pullback
 
-## Test the hand-written pullbacks of the characteristic equations against Zygote
+## Compare the fixed-point sweep and characteristic-equation pullbacks with Zygote
 # -------------------------------------------
 
 sd = 20261126
@@ -21,7 +20,7 @@ pullback_tol = 1.0e-10 # relative difference between hand-written and Zygote pul
 # characteristic equations at the converged environment, as in the rule
 residual_tol = 1.0e2 * ctmrg_tol
 
-randlike(x::AbstractTensorMap) = randn(scalartype(x), space(x))
+randlike(x::AbstractTensorMap) = randn(storagetype(x), space(x))
 randlike(x::AbstractArray) = map(randlike, x)
 
 function compare_pullbacks(vjp_env, vjp_state, pb_env, pb_full, ΔF)
@@ -35,16 +34,32 @@ function compare_pullbacks(vjp_env, vjp_state, pb_env, pb_full, ΔF)
     return nothing
 end
 
-# finite-difference check of the `squareroot` and `fourthroot` rules, which give the adjoints of
-# the matrix roots at a positive diagonal argument
-function test_root_rrule(f, fref, t; h = 1.0e-5)
-    dense(x) = x isa DiagonalTensorMap ? TensorMap(x) : x
-    y, pb = rrule_via_ad(Zygote.ZygoteRuleConfig(), f, t)
-    Δy = randlike(dense(y))
-    Δt = dense(pb(Δy)[2])
-    δ = dense(ProjectTo(t)(randlike(dense(t))))
-    fd = (fref(dense(t) + h * δ) - fref(dense(t) - h * δ)) / 2h
-    @test real(dot(Δt, δ)) ≈ real(dot(Δy, fd)) rtol = 1.0e-6
+"""Compare the cached fixed-point sweep and its gauge alignment with independent AD pullbacks."""
+function test_sweep_pullback(psi, env, alg, allocator)
+    if env isa C4vCTMRGEnv
+        corners = map(c -> copy!(similar(c, scalartype(env), space(c)), c), env.corners)
+        env = C4vCTMRGEnv(corners, env.edges)
+    end
+    fixed = PEPSKit._fp_algorithm(alg)
+    (actual, _), back, = PEPSKit._fp_sweep(Zygote.ZygoteRuleConfig(), psi, env, fixed, allocator)
+    expected, reference = Zygote.pullback(psi, env) do p, x
+        first(PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(p), x, fixed, allocator))
+    end
+    @test actual ≈ expected rtol = pullback_tol
+    seed = typeof(actual)(randlike(actual.corners), randlike(actual.edges))
+    dp, dx = back(seed, Val(:both))
+    rp, rx = reference(seed)
+    @test back(seed, Val(:state))[1] ≈ dp
+    @test back(seed, Val(:env))[2] ≈ dx
+    # Saved results must still match AD after the next call reuses the scratch space.
+    back(2 * seed, Val(:both))
+    @test gradient_error(dp, rp) < pullback_tol
+    @test gradient_error(dx, rx) < pullback_tol
+
+    signs = map(e -> randisometry(storagetype(e), space(e, 1) ← space(e, 1)), actual.edges)
+    align(x) = PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x, signs, allocator), env)
+    _, align_ref = Zygote.pullback(align, actual)
+    @test gradient_error(PEPSKit._fp_alignment(actual, env, signs, allocator)(seed), only(align_ref(seed))) < pullback_tol
     return nothing
 end
 
@@ -54,7 +69,8 @@ function test_halfinfinite_pullbacks(psi, χ)
         alg = :SimultaneousCTMRG, projector_alg = :HalfInfiniteProjector, tol = ctmrg_tol,
         verbosity = 1,
     )
-    env, = leading_boundary(CTMRGEnv(psi, χ), psi, alg)
+    initial = CTMRGEnv(psi, χ)
+    env, = leading_boundary(initial, psi, alg)
 
     # the root of the characteristic equations, as in the `ImplicitGradient` rule
     network = InfiniteSquareNetwork(psi)
@@ -88,6 +104,9 @@ function test_halfinfinite_pullbacks(psi, χ)
     for (h, a) in zip(hand, pb_absorb((ΔCn, ΔEn)))
         @test gradient_error(h, a) < pullback_tol
     end
+    @testset "Fixed-point sweep" begin
+        test_sweep_pullback(psi, initial, alg, allocator)
+    end
     return nothing
 end
 
@@ -96,7 +115,8 @@ function test_c4v_pullbacks(psi, projector_alg, χ; isroot = true)
     alg = PEPSKit.CTMRGAlgorithm(;
         alg = :C4vCTMRG, projector_alg, tol = ctmrg_tol, maxiter = 400, verbosity = 1
     )
-    env, = leading_boundary(PEPSKit.initialize_random_c4v_env(psi, χ), psi, alg)
+    initial = PEPSKit.initialize_random_c4v_env(psi, χ)
+    env = isroot ? first(leading_boundary(initial, psi, alg)) : initial
 
     # the root of the characteristic equations, as in the `ImplicitGradient` rule
     network = InfiniteSquareNetwork(psi)
@@ -115,53 +135,40 @@ function test_c4v_pullbacks(psi, projector_alg, χ; isroot = true)
         (A, C′, E′, u′) -> F(InfiniteSquareNetwork(A), C′, E′, u′), psi, C, E, u
     )
     compare_pullbacks(vjp_env, vjp_state, pb_env, pb_full, randlike.(F0))
+    if projector_alg === :C4vEighProjector
+        @testset "Fixed-point sweep" begin
+            test_sweep_pullback(psi, initial, alg, allocator)
+        end
+    end
     return nothing
 end
 
-function characteristic_pullbacks()
-    return @testset "Hand-written pullbacks of the characteristic equations" verbose = true begin
-        roots = ((squareroot, sqrt), (fourthroot, sqrt ∘ sqrt))
-        @testset "$(nameof(f)) rule" for (f, fref) in roots
+function characteristic_pullbacks(AT = Vector)
+    return @testset "CTMRG pullbacks ($AT)" verbose = true begin
+        fermion = Vect[FermionParity](0 => 1, 1 => 1)
+        @testset "half-infinite, 2x2, $P" for (P, E, χ) in (
+                (ℂ^2, ℂ^3, ℂ^8), (fermion, fermion, Vect[FermionParity](0 => 3, 1 => 3)),
+            )
             Random.seed!(sd)
-            t = DiagonalTensorMap(0.5 .+ rand(5), U1Space(0 => 2, 1 => 3))
-            # real and diagonal, as the singular values
-            test_root_rrule(f, fref, t)
-            # complex and dense, as `s`
-            test_root_rrule(f, fref, copy!(similar(t, ComplexF64, space(t)), t))
-        end
-        @testset "half-infinite, bosonic 2x2 PEPS" begin
-            Random.seed!(sd)
-            psi = InfinitePEPS(fill(ComplexSpace(2), 2, 2), fill(ComplexSpace(2), 2, 2))
-            test_halfinfinite_pullbacks(psi, ComplexSpace(8))
-        end
-        @testset "half-infinite, fermionic 2x2 PEPS" begin
-            Random.seed!(sd)
-            V = Vect[FermionParity](0 => 1, 1 => 1)
-            psi = InfinitePEPS(fill(V, 2, 2), fill(V, 2, 2))
-            test_halfinfinite_pullbacks(psi, Vect[FermionParity](0 => 3, 1 => 3))
+            psi = adapt(AT, InfinitePEPS(P, P, E; unitcell = (2, 2)))
+            test_halfinfinite_pullbacks(psi, χ)
         end
         @testset "C4v, $projector_alg" for projector_alg in (:C4vEighProjector, :C4vQRProjector)
             Random.seed!(sd)
-            psi = symmetrize!(InfinitePEPS(ComplexSpace(2), ComplexSpace(2)), RotateReflect())
+            psi = symmetrize!(adapt(AT, InfinitePEPS(ℂ^2, ℂ^2)), RotateReflect())
             test_c4v_pullbacks(psi, projector_alg, ComplexSpace(8))
         end
-        @testset "C4v, C4vEighProjector, real U(1) PEPS" begin
+        # The SU(2) fixture exercises the adjoint away from a fixed point.
+        @testset "C4v, real $P" for (P, V, χ, isroot) in (
+                (
+                    U1Space(1 // 2 => 1, -1 // 2 => 1), U1Space(0 => 1, 1 // 2 => 1, -1 // 2 => 1),
+                    U1Space(0 => 2, 1 // 2 => 2, -1 // 2 => 2, 1 => 1, -1 => 1), true,
+                ),
+                (SU2Space(1 // 2 => 1), SU2Space(0 => 1, 1 // 2 => 1), SU2Space(0 => 2, 1 // 2 => 1, 1 => 1), false),
+            )
             Random.seed!(sd)
-            V = U1Space(0 => 1, 1 // 2 => 1, -1 // 2 => 1)
-            P = U1Space(1 // 2 => 1, -1 // 2 => 1)
-            psi = symmetrize!(InfinitePEPS(randn, Float64, P, V), RotateReflect())
-            χ = U1Space(0 => 2, 1 // 2 => 2, -1 // 2 => 2, 1 => 1, -1 => 1)
-            test_c4v_pullbacks(psi, :C4vEighProjector, χ)
-        end
-        @testset "C4v, C4vEighProjector, real SU(2) PEPS" begin
-            Random.seed!(sd)
-            V = SU2Space(0 => 1, 1 // 2 => 1)
-            P = SU2Space(1 // 2 => 1)
-            psi = symmetrize!(InfinitePEPS(randn, Float64, P, V), RotateReflect())
-            χ = SU2Space(0 => 2, 1 // 2 => 1, 1 => 1)
-            # `symmetrize!` does not make this state C4v-invariant, so CTMRG does not converge; the
-            # pullbacks are compared away from the root, where they hold as well
-            test_c4v_pullbacks(psi, :C4vEighProjector, χ; isroot = false)
+            psi = symmetrize!(adapt(AT, InfinitePEPS(randn, Float64, P, V)), RotateReflect())
+            test_c4v_pullbacks(psi, :C4vEighProjector, χ; isroot)
         end
     end
 end

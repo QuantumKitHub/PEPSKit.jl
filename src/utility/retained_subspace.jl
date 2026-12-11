@@ -40,16 +40,23 @@ function _coupled_frames(R, w, left, right, solver::Union{GMRES, BiCGStab, Arnol
     return _solve_fixedpoint(action, source, zerovector(source), solver)
 end
 
+"""Overwrite the supplied matrix with its discarded part and cache the inverse retained spectrum."""
+function _frame_operator!(A, U, S, Vh)
+    weights = similar(S)
+    weights.data .= _support_inv.(S.data)
+    return mul!(A, U * S, Vh, -1, 1), weights
+end
+
 """Prepare the complementary Sylvester equation using only the retained eigenpairs."""
 function _frame_rule(A, alg::EighAdjoint{F, <:TruncPullback}) where {F}
     D, U, err = eigh_trunc(A, alg)
-    residual = A - U * D * U'
+    residual, weights = _frame_operator!(copy!(similar(A, space(A)), A), U, D, U')
     function frame_back(dU)
         dU isa AbstractZero && return dU
         X = similar(U)
         for c in blocksectors(D)
             u = block(U, c)
-            w = _support_inv.(diagview(block(D, c)))
+            w = diagview(block(weights, c))
             source = (block(dU, c) - u * (u' * block(dU, c))) .* transpose(w)
             x = _smith_frames(source, block(residual, c), w, alg.rrule_alg.degeneracy_atol)
             copyto!(block(X, c), x)
@@ -62,14 +69,14 @@ end
 """Prepare the coupled complementary equations using only the retained singular triplets."""
 function _frame_rule(A, alg::SVDAdjoint)
     U, S, Vh, err = svd_trunc(A, alg)
-    residual = A - U * S * Vh
+    residual, weights = _frame_operator!(copy!(similar(A, space(A)), A), U, S, Vh)
     solver = _svd_frame_solver(alg.rrule_alg, S)
     function frame_back(dU, dVh)
         dU isa AbstractZero && dVh isa AbstractZero && return dU, dVh
         X, Yh = similar(U), similar(Vh)
         for c in blocksectors(S)
             u, vh = block(U, c), block(Vh, c)
-            w = _support_inv.(diagview(block(S, c)))
+            w = diagview(block(weights, c))
             left = dU isa AbstractZero ? zero(u) : (block(dU, c) - u * (u' * block(dU, c))) .* transpose(w)
             right = dVh isa AbstractZero ? zero(vh') : (block(dVh, c)' - vh' * (vh * block(dVh, c)')) .* transpose(w)
             x, y = _coupled_frames(block(residual, c), w, left, right, solver)
@@ -155,6 +162,64 @@ function _frame_rule(A, alg::SVDAdjoint{F, <:FullPullback}) where {F}
     return (U, S, Vh, err), frame_back
 end
 
+"""Use the standalone frame solve when the outer solver carries no auxiliary frame."""
+function _frame_rule(A, alg, solver)
+    result, back = _frame_rule(A, alg)
+    frames(_, _, ds...) = (back(ds...), nothing)
+    return result, frames, nothing
+end
+
+"""Apply one stationary update of the complementary frame equation."""
+function _frame_update!(out, residual, previous, source, weights)
+    mul!(out, residual, previous)
+    for (c, b) in blocks(out)
+        b .= (b .+ block(source, c)) .* transpose(diagview(block(weights, c)))
+    end
+    return out
+end
+
+"""Carry the complementary eigenframe in the outer Krylov solve for a truncated eigh."""
+function _frame_rule(A, alg::EighAdjoint{F, TruncPullback}, ::KrylovKit.KrylovAlgorithm) where {F}
+    D, U, err = eigh_trunc(A, alg.fwd_alg)
+    residual, weights = _frame_operator!(A, U, D, U')
+    function back(z, ::Val{update}, dU) where {update}
+        if update
+            source = mul!(dU, U, U' * dU, -1, 1)
+            x, y = similar(z), similar(z)
+            # Four stationary steps precondition the same frame equation z D = source + residual * z.
+            for _ in 1:2
+                _frame_update!(x, residual, z, source, weights)
+                z = _frame_update!(y, residual, x, source, weights)
+            end
+        end
+        return copy(z), z # The core is accumulated in the first result.
+    end
+    return (D, U, err), back, zero(U)
+end
+
+"""Carry the scaled right singular frame in the outer Krylov solve for a truncated SVD."""
+function _frame_rule(A, alg::SVDAdjoint{F, TruncPullback}, ::KrylovKit.KrylovAlgorithm) where {F}
+    U, S, Vh, err = svd_trunc(A, alg.fwd_alg)
+    residual, weights = _frame_operator!(A, U, S, Vh)
+    function back(z, ::Val{update}, dU, dVh) where {update}
+        left = mul!(copy(dU), U, U' * dU, -1, 1)
+        X, Y = similar(U), z * weights
+        # X S = left + residual * Y and Y S = right + residual' * X.
+        # Store z = Y S so the outer solver measures the residual in the units of the source.
+        if update
+            right = mul!(copy(dVh'), Vh', Vh * dVh', -1, 1)
+            for _ in 1:2
+                _frame_update!(X, residual, Y, left, weights)
+                _frame_update!(Y, residual', X, right, weights)
+            end
+        else
+            _frame_update!(X, residual, Y, left, weights)
+        end
+        return (X, Y'), update ? Y * S : nothing
+    end
+    return (U, S, Vh, err), back, zero(Vh')
+end
+
 """Add the compressed-core contribution to an owned thin frame cotangent."""
 function _add_core_cotangent(X, U, B)
     B isa AbstractZero && return X
@@ -164,19 +229,23 @@ function _add_core_cotangent(X, U, B)
 end
 
 """Return the retained eigenpairs and the thin factor of the Hermitian input cotangent."""
-function _eigh_pullback_factor(A, alg::EighAdjoint{F, <:RetainedSubspace}) where {F}
-    (D, U, err), back = _frame_rule(A, EighAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
-    factor(dB, dU) = _add_core_cotangent(back(dU), U, dB isa AbstractZero ? dB : project_hermitian(dB))
-    return (copy!(similar(A, space(D)), D), U, err), factor
+function _retained_factors(A, alg::EighAdjoint{F, <:RetainedSubspace}, solver = nothing) where {F}
+    (D, U, err), frames, z₀ = _frame_rule(A, EighAdjoint(alg.fwd_alg, alg.rrule_alg.alg), solver)
+    function factor(dB, dU, z = nothing, update = Val(false))
+        X, next = frames(z, update, dU)
+        return _add_core_cotangent(X, U, dB isa AbstractZero ? dB : project_hermitian(dB)), next
+    end
+    return (copy!(similar(A, space(D)), D), U, err), factor, z₀
 end
 
 function ChainRulesCore.rrule(
         ::typeof(eigh_trunc!), A, alg::EighAdjoint{F, <:RetainedSubspace}
     ) where {F}
-    result, factor = _eigh_pullback_factor(A, alg)
+    result, factor, = _retained_factors(A, alg)
     _, U, _ = result
     pullback = _factor_pullback(Val(2)) do dB, dU
-        return project_hermitian!(factor(dB, dU) * U')
+        X, _ = factor(dB, dU)
+        return project_hermitian!(X * U')
     end
     return result, pullback
 end
@@ -198,23 +267,23 @@ function _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
 end
 
 """Return the balanced SVD and thin factors of its input cotangent ``X V^† + U Y^†``."""
-function _svd_pullback_factors(A, alg::SVDAdjoint{F, <:RetainedSubspace}) where {F}
-    (U, S, Vh, err), back = _frame_rule(A, SVDAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
-    function factors(dU, dB, dVh)
-        X, Yh = back(dU, dVh)
+function _retained_factors(A, alg::SVDAdjoint{F, <:RetainedSubspace}, solver = nothing) where {F}
+    (U, S, Vh, err), frames, z₀ = _frame_rule(A, SVDAdjoint(alg.fwd_alg, alg.rrule_alg.alg), solver)
+    function factors(dU, dB, dVh, z = nothing, update = Val(false))
+        (X, Yh), next = frames(z, update, dU, dVh)
         B = _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
-        return _add_core_cotangent(X, U, B), Yh
+        return (_add_core_cotangent(X, U, B), Yh), next
     end
-    return (U, copy!(similar(A, space(S)), S), Vh, err), factors
+    return (U, copy!(similar(A, space(S)), S), Vh, err), factors, z₀
 end
 
 function ChainRulesCore.rrule(
         ::typeof(svd_trunc!), A, alg::SVDAdjoint{F, <:RetainedSubspace}
     ) where {F}
-    result, factors = _svd_pullback_factors(A, alg)
+    result, factors, = _retained_factors(A, alg)
     U, _, Vh, _ = result
     pullback = _factor_pullback(Val(3)) do dU, dB, dVh
-        X, Yh = factors(dU, dB, dVh)
+        (X, Yh), _ = factors(dU, dB, dVh)
         G = X * Vh
         return Yh isa AbstractZero ? G : mul!(G, U, Yh, true, true)
     end

@@ -8,6 +8,8 @@ using PEPSKit
 using Adapt
 using MatrixAlgebraKit: TruncatedAlgorithm, diagview
 
+include("retained_subspace.jl")
+
 # Gauge-invariant loss function
 function lossfun(A, alg, R = randn(space(A)), trunc = notrunc())
     alg = @set alg.fwd_alg = TruncatedAlgorithm(alg.fwd_alg, trunc)
@@ -17,6 +19,7 @@ end
 
 function utility_eigh_wrapper(AT; default_alg = :QRIteration)
     return @testset "eigh_wrapper ($AT)" begin
+        test_retained_subspaces(AT, EighAdjoint; fwd_alg = (; alg = default_alg))
         dtype = ComplexF64
         n = 20
         χ = 10

@@ -8,8 +8,11 @@ using PEPSKit
 using Adapt
 using MatrixAlgebraKit: TruncatedAlgorithm, diagview, svd_trunc_no_error, svd_trunc_no_error!, default_pullback_gauge_atol
 
+include("retained_subspace.jl")
+
 function utility_svd_wrapper(AT)
     return @testset "svd_wrapper ($AT)" begin
+        test_retained_subspaces(AT, SVDAdjoint)
         # Gauge-invariant loss function
         function lossfun(svd_trunc_f, A, alg, R = randn(space(A)), trunc = notrunc())
             alg = @set alg.fwd_alg = TruncatedAlgorithm(alg.fwd_alg, trunc)
