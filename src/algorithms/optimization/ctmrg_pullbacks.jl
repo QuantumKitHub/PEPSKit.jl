@@ -1,11 +1,20 @@
-"""Cache a northwest enlarged corner and reuse the allocator-aware contraction adjoint."""
+"""Enlarge a northwest corner and pull it back with its cotangent written into scratch."""
 function _fp_enlarge(E1, C, E2, O, allocator)
     M = E1 * C
     Q = @tensor allocator = allocator Q[a s1 s2; b e1 e2] :=
         M[a w1 w2; c] * E2[c n1 n2; b] *
         ket(O)[d; n1 e1 s1 w1] * conj(bra(O)[d; n2 e2 s2 w2])
-    function back(Δ, ::Val{wrt}) where {wrt}
-        dM, de, dO = _ec_pullback(Δ, M, E2, O, allocator, Val(wrt !== :env), Val((wrt !== :state, wrt !== :state)))
+    QT, QS = typeof(Q), space(Q)
+    function back(write!, ::Val{wrt}) where {wrt}
+        cp = allocator_checkpoint!(allocator)
+        Δ = TensorOperations.tensoralloc(QT, QS, Val(true), allocator)
+        dM, de, dO = try
+            write!(Δ)
+            _ec_pullback(Δ, M, E2, O, allocator, Val(wrt !== :env), Val((wrt !== :state, wrt !== :state)))
+        finally
+            tensorfree!(Δ, allocator)
+            allocator_reset!(allocator, cp)
+        end
         wrt === :state && return ZeroTangent(), ZeroTangent(), ZeroTangent(), dO
         return ProjectTo(E1)(dM * C'), ProjectTo(C)(E1' * dM), de, wrt === :env ? ZeroTangent() : dO
     end
@@ -18,7 +27,7 @@ function _fp_edge(E, PL, PR, O, allocator)
     edge = contract_PREPL(PR, EPL, allocator)
     function back(Δ, ::Val{wrt}) where {wrt}
         cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
-        dEPL = zerovector!(_temp!(temps, EPL, allocator))
+        dEPL = _temp!(temps, EPL, allocator)
         dPR = zerovector(PR)
         _prepl_pullback!(dPR, dEPL, Δ, PR, EPL, allocator)
         de, dPL, dO = _epl_pullback(dEPL, E, PL, O, allocator, Val(wrt !== :env), Val((wrt !== :state, true)))
@@ -32,21 +41,36 @@ end
 function _fp_projectors(Q, Qnext, alg)
     H = half_infinite_environment(Q, Qnext)
     n = norm(H)
-    Hn = H / n
-    (U, S, V, err), bSVD = rrule(svd_trunc!, Hn, decomposition_algorithm(alg))
-    R, bR = rrule(inv_squareroot, S)
+    (U, S, V, err), factors = _svd_pullback_factors(scale!(H, inv(n)), decomposition_algorithm(alg))
+    # Use the singular values of H. This rescales each projector by a positive scalar
+    # that cancels when the compressed corners and edges are normalized.
+    R, bR = rrule(inv_squareroot, n * S)
     X, Y = Qnext * V', U' * Q
     PL, PR = X * R, R * Y
-    function back(dQ, dQnext, dPL, dPR)
+    # For fermions the half-infinite contraction twists dual legs on the shared bond.
+    _, legs = _twist_for_adjoint_legs(Qnext, (), codomainind(Qnext))
+    Xt, Yt = twist(X, legs), twist(Y', legs)
+    function back(dPL, dPR, corner)
         dX, dY = dPL * R', R' * dPR
         dS = bR(X' * dPL + dPR * Y')[2]
-        dHn = bSVD((ProjectTo(U)(Q * dY'), dS, ProjectTo(V)(dX' * Qnext), ZeroTangent()))[2]
-        dH = _normalize_pullback(dHn, Hn, n, VI.add!!)
-        mul!(dQ, U, dY, true, true)
-        mul!(dQnext, dX, V, true, true)
-        _mul_twistdual_adj!(dQ, dH, Qnext)
-        _mul_adj_twistdual!(dQnext, Q, dH)
-        return nothing
+        # The frame gaps were computed for H/n. Only the frame cotangents need 1/n.
+        dU = scale!(ProjectTo(U)(Q * dY'), inv(n))
+        dV = scale!(ProjectTo(V)(dX' * Qnext), inv(n))
+        L, Rh = factors(dU, dS, dV)
+        # dH = L * V + U * Rh. Combine terms that share U or V before the large products.
+        add!(dY, twist!(Qnext * Rh', legs)')
+        add!(dX, twist!(Q' * L, legs))
+        # PL = X * R, so the corner and spectral terms in dQ share the right factor Xt'.
+        mul!(L, corner, R', true, true)
+        function write_left!(dQ)
+            mul!(dQ, U, dY)
+            return mul!(dQ, L, Xt', true, true)
+        end
+        function add_right!(dQnext)
+            mul!(dQnext, dX, V, true, true)
+            return mul!(dQnext, Yt, Rh, true, true)
+        end
+        return (; write_left!, add_right!)
     end
     return (; PL, PR, U, S, V, err = err / norm(S), back)
 end
@@ -81,47 +105,55 @@ function _fp_sweep(config, state::InfinitePEPS, env::CTMRGEnv, alg::Simultaneous
     PL, PR = map(p -> p.PL, projectors), map(p -> p.PR, projectors)
     compressed = map(coordinates) do co
         prev = _prev_coordinate(co, nr, nc)
-        X = _contract_PR_M(PR[prev...], Q[co...])
-        C = _contract_PR_PL(X, PL[co...])
+        q = Q[co...]
+        L = twistdual(PR[prev...]', codomainind(q))
+        R = twistdual(PL[co...], codomainind(PL[co...]))
+        X = L' * q
+        C = X * R
+        # Cache both sides of the compressed corner for the repeated pullbacks.
+        Xt = twistdual(X', codomainind(R))
+        Yt = twistdual!(q * R, codomainind(q))
         E, be = _fp_edge(env.edges[_above(co, nr, nc)...], PL[co...], PR[_left_projector(co, nr, nc)...], O[co...], allocator)
         nC, nE = norm(C), norm(E)
-        (; C = C / nC, E = E / nE, nC, nE, X, be)
+        (; C = C / nC, E = E / nE, nC, nE, L, Xt, Yt, be)
     end
     result = CTMRGEnv(map(x -> x.C, compressed), map(x -> x.E, compressed))
     info = (; contraction_metrics = (; truncation_error = maximum(x -> x.err, projectors)), U = map(x -> x.U, projectors), S = map(x -> x.S, projectors), V = map(x -> x.V, projectors))
     function back(Δ, which::Val{wrt}) where {wrt}
-        cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
-        dQ, dPL, dPR = map(X -> _temp_zeros_like!(temps, X, allocator), (Q, PL, PR))
-        dC = wrt === :state ? nothing : map(zero, env.corners)
-        dE = wrt === :state ? nothing : map(zero, env.edges)
+        dPL, dPR = similar(PL), similar(PR)
+        dC = wrt === :state ? nothing : similar(env.corners)
+        dE = wrt === :state ? nothing : similar(env.edges)
         dA = wrt === :env ? nothing : map(zero, state.A)
         for co in coordinates
             c = compressed[co...]
-            dc = _normalize_pullback(Δ.corners[co...], c.C, c.nC)
-            dx = zerovector(c.X)
-            _mul_twistdual_adj!(dx, dc, PL[co...])
-            _mul_adj_twistdual!(dPL[co...], c.X, dc)
-            _mul_twistdual_adj!(dPR[_prev_coordinate(co, nr, nc)...], dx, Q[co...])
-            _mul_adj_twistdual!(dQ[co...], PR[_prev_coordinate(co, nr, nc)...], dx)
             de, dl, dr, da = c.be(_normalize_pullback(Δ.edges[co...], c.E, c.nE), which)
-            add!(dPL[co...], dl)
-            add!(dPR[_left_projector(co, nr, nc)...], dr)
-            wrt === :state || add!(dE[_above(co, nr, nc)...], de)
+            dPL[co...] = dl
+            dPR[_left_projector(co, nr, nc)...] = dr
+            wrt === :state || (dE[_above(co, nr, nc)...] = de)
             wrt === :env || add!(dA[co[2], co[3]], rotate_north(da[1] + da[2], 6 - co[1]))
         end
-        for co in coordinates
-            projectors[co...].back(dQ[co...], dQ[_next_coordinate(co, nr, nc)...], dPL[co...], dPR[co...])
+        corner_terms = map(coordinates) do co
+            c = compressed[co...]
+            dc = _normalize_pullback(Δ.corners[co...], c.C, c.nC)
+            mul!(dPL[co...], c.Xt, dc, true, true)
+            mul!(dPR[_prev_coordinate(co, nr, nc)...], dc, c.Yt', true, true)
+            return c.L * dc
         end
+        parts = map((p, dl, dr, dc) -> p.back(dl, dr, dc), projectors, dPL, dPR, corner_terms)
         for co in coordinates
-            de1, dc, de2, da = enlarged[co...][2](dQ[co...], which)
+            prev = _prev_coordinate(co, nr, nc)
+            # Assemble and consume just this corner's two adjacent projector contributions.
+            de1, dc, de2, da = enlarged[co...][2](which) do dQ
+                parts[co...].write_left!(dQ)
+                parts[prev...].add_right!(dQ)
+            end
             if wrt !== :state
-                add!(dC[_above_left(co, nr, nc)...], dc)
+                dC[_above_left(co, nr, nc)...] = dc
                 add!(dE[_left(co, nr, nc)...], de1)
                 add!(dE[_above(co, nr, nc)...], de2)
             end
             wrt === :env || add!(dA[co[2], co[3]], rotate_north(da[1] + da[2], 6 - co[1]))
         end
-        _release!(allocator, cp, temps)
         return wrt === :env ? ZeroTangent() : InfinitePEPS(dA), wrt === :state ? ZeroTangent() : CTMRGEnv(dC, dE)
     end
     return (result, info), back
@@ -131,11 +163,11 @@ end
 function _fp_sweep(config, state::InfinitePEPS, env::C4vCTMRGEnv, alg::C4vCTMRG{<:C4vEighProjector}, allocator)
     O = (state.A[1], state.A[1])
     Q, bQ = _fp_enlarge(env.edges[WEST], env.corners[1], env.edges[NORTH], O, allocator)
-    H = project_hermitian(Q)
+    H = project_hermitian!(Q)
     nH = norm(H)
-    Hn = H / nH
+    Hn = scale!(H, inv(nH))
     p = _set_decomposition_truncation(alg.projector_alg, truncation_strategy(alg.projector_alg, Hn))
-    (D, U, err), bEig = rrule(eigh_trunc!, Hn, decomposition_algorithm(p))
+    (D, U, err), factor = _eigh_pullback_factor(Hn, decomposition_algorithm(p))
     Eraw, bE = _fp_edge(env.edges[NORTH], U, U', O, allocator)
     Eh = _project_hermitian(Eraw)
     nC, nE = norm(D), norm(Eh)
@@ -145,16 +177,17 @@ function _fp_sweep(config, state::InfinitePEPS, env::C4vCTMRGEnv, alg::C4vCTMRG{
     function back(Δ, which::Val{wrt}) where {wrt}
         dC, dy = _c4v_env_pullback(Δ, C, E)
         de, dl, dr, da = bE(_project_hermitian_pullback(_normalize_pullback(dy, E, nE, VI.add!!)), which)
-        dHn = bEig((_normalize_pullback(dC, C, nC), dl + dr', ZeroTangent()))[2]
-        de1, dc, de2, dq = bQ(project_hermitian!(_normalize_pullback(dHn, Hn, nH, VI.add!!)), which)
+        # C is also the normalized spectrum of H, and U is invariant under positive scaling.
+        X = factor(_normalize_pullback(dC, C, nC * nH), scale!(VI.add!!(dl, dr'), inv(nH)))
+        de1, dc, de2, dq = bQ(which) do dH
+            project_hermitian!(mul!(dH, X, U'))
+        end
         dp = wrt === :env ? ZeroTangent() : InfinitePEPS(fill(ProjectTo(state.A[1])(da[1] + da[2] + dq[1] + dq[2]), 1, 1))
         dx = if wrt === :state
             ZeroTangent()
         else
-            edges = map(zero, env.edges)
-            edges[NORTH] = de + de2
-            edges[WEST] = de1
-            C4vCTMRGEnv(fill(dc, 1, 1, 1), edges)
+            edges = [VI.add!!(de, de2), zero(env.edges[EAST]), zero(env.edges[SOUTH]), de1]
+            C4vCTMRGEnv(fill(dc, 1, 1, 1), reshape(edges, size(env.edges)))
         end
         return dp, dx
     end

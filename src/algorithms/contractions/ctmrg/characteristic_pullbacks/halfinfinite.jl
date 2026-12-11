@@ -33,7 +33,7 @@ _eplt_legs(EPL) = _twist_for_adjoint_legs(EPL, (1, 2, 3), (4, 5, 6))
 """
     _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator) -> (ΔPR, ΔEPL)
 
-Pullback of `E´ = contract_PREPL(PR, EPL)` for the cotangent `ΔE´`, added to `ΔPR` and `ΔEPL`.
+Write the cotangent of `EPL` and add the cotangent of `PR` for `E´ = contract_PREPL(PR, EPL)`.
 """
 function _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator)
     # the twisted copies and ΔPRc are temporaries from the allocator
@@ -44,7 +44,7 @@ function _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator)
     ΔPRc = isempty(contracted) ? ΔPR : zerovector!(_temp!(temps, ΔPR, allocator))
     @tensor allocator = allocator ΔPRc[x; a b c] += ΔE´t[x s1 s2; e] * conj(EPL[a b c s1 s2; e])
     isempty(contracted) || add!(ΔPR, twist!(ΔPRc, contracted .+ 1))
-    @tensor allocator = allocator ΔEPL[a b c s1 s2; e] += conj(PRt[x; a b c]) * ΔE´[x s1 s2; e]
+    @tensor allocator = allocator ΔEPL[a b c s1 s2; e] = conj(PRt[x; a b c]) * ΔE´[x s1 s2; e]
     _release!(allocator, cp, temps)
     return ΔPR, ΔEPL
 end
@@ -99,7 +99,7 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     temp_zeros_like(X) = _temp_zeros_like!(temps, X, allocator, T)
     ΔEiCiEPL = temp_zeros_like(EiCiEPL)
-    ΔEPL = temp_zeros_like(EPL)
+    ΔEPL = map(x -> _temp!(temps, x, allocator, T), EPL)
     ΔPR = temp_zeros_like(PR)
     ΔPLpart = temp_zeros_like(PLpart)
     ΔEC = temp_zeros_like(EC)

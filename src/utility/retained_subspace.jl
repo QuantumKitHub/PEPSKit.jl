@@ -46,15 +46,15 @@ function _frame_rule(A, alg::EighAdjoint{F, <:TruncPullback}) where {F}
     residual = A - U * D * U'
     function frame_back(dU)
         dU isa AbstractZero && return dU
-        G = zerovector(A)
+        X = similar(U)
         for c in blocksectors(D)
             u = block(U, c)
             w = _support_inv.(diagview(block(D, c)))
             source = (block(dU, c) - u * (u' * block(dU, c))) .* transpose(w)
             x = _smith_frames(source, block(residual, c), w, alg.rrule_alg.degeneracy_atol)
-            block(G, c) .= x * u'
+            copyto!(block(X, c), x)
         end
-        return project_hermitian!(G)
+        return X
     end
     return (D, U, err), frame_back
 end
@@ -65,18 +65,18 @@ function _frame_rule(A, alg::SVDAdjoint)
     residual = A - U * S * Vh
     solver = _svd_frame_solver(alg.rrule_alg, S)
     function frame_back(dU, dVh)
-        dU isa AbstractZero && dVh isa AbstractZero && return ZeroTangent()
-        G = zerovector(A)
+        dU isa AbstractZero && dVh isa AbstractZero && return dU, dVh
+        X, Yh = similar(U), similar(Vh)
         for c in blocksectors(S)
             u, vh = block(U, c), block(Vh, c)
             w = _support_inv.(diagview(block(S, c)))
             left = dU isa AbstractZero ? zero(u) : (block(dU, c) - u * (u' * block(dU, c))) .* transpose(w)
             right = dVh isa AbstractZero ? zero(vh') : (block(dVh, c)' - vh' * (vh * block(dVh, c)')) .* transpose(w)
             x, y = _coupled_frames(block(residual, c), w, left, right, solver)
-            mul!(block(G, c), x, vh)
-            mul!(block(G, c), u, y', true, true)
+            copyto!(block(X, c), x)
+            copyto!(block(Yh, c), y')
         end
-        return G
+        return X, Yh
     end
     return (U, S, Vh, err), frame_back
 end
@@ -106,14 +106,14 @@ function _frame_rule(A, alg::EighAdjoint{F, <:FullPullback}) where {F}
     end
     function frame_back(dU)
         dU isa AbstractZero && return dU
-        G = zerovector(A)
+        X = similar(U)
         for (c, gap) in gaps
             q = block(Q, c)
             a = q' * block(dU, c)
             a .*= gap
-            mul!(block(G, c), q * a, block(U, c)')
+            mul!(block(X, c), q, a)
         end
-        return project_hermitian!(G)
+        return X
     end
     return (B, U, err), frame_back
 end
@@ -127,47 +127,58 @@ function _frame_rule(A, alg::SVDAdjoint{F, <:FullPullback}) where {F}
         return (c, gap(-1), gap(1))
     end
     function frame_back(dU, dVh)
-        dU isa AbstractZero && dVh isa AbstractZero && return ZeroTangent()
-        G = zerovector(A)
+        dU isa AbstractZero && dVh isa AbstractZero && return dU, dVh
+        X, Yh = similar(U), similar(Vh)
         for (c, minus, plus) in gaps
             l, rh, u, vh = block.((L, Rh, U, Vh), Ref(c))
             du = dU isa AbstractZero ? zero(u) : block(dU, c)
             dv = dVh isa AbstractZero ? zero(vh') : block(dVh, c)'
             a, b = l' * du, rh * dv
-            sum_part = @. minus * (a + b) / 2
-            diff_part = @. plus * (a - b) / 2
-            x, y = l * (sum_part + diff_part), rh' * (sum_part - diff_part)
+            x, yh = block(X, c), block(Yh, c)
             # A rectangular compact SVD leaves a null space on its longer side.
             s = block(S, c)
-            if size(l, 1) > size(l, 2)
-                x .+= (du - l * a) * Diagonal(_support_inv.(diagview(s)))
-            elseif size(rh, 2) > size(rh, 1)
-                y .+= (dv - rh' * b) * Diagonal(_support_inv.(diagview(s)))
+            left_null, right_null = size(l, 1) > size(l, 2), size(rh, 2) > size(rh, 1)
+            if left_null
+                x .= (du - l * a) * Diagonal(_support_inv.(diagview(s)))
+            elseif right_null
+                yh .= Diagonal(_support_inv.(diagview(s))) * (dv - rh' * b)'
             end
-            mul!(block(G, c), x, vh)
-            mul!(block(G, c), u, y', true, true)
+            sum_part = @. minus * (a + b) / 2
+            @. b = plus * (a - b) / 2
+            @. a = sum_part + b
+            @. b = sum_part - b
+            mul!(x, l, a, true, left_null)
+            mul!(yh, b', rh, true, right_null)
         end
-        return G
+        return X, Yh
     end
     return (U, S, Vh, err), frame_back
 end
 
-"""Accumulate a compressed-core cotangent into the fresh frame cotangent when scalar types permit."""
-function _add_core_cotangent(G, L, B, R)
-    B isa AbstractZero && return G
-    G isa AbstractZero && return L * B * R
-    T = promote_type(scalartype(G), scalartype(L), scalartype(B), scalartype(R))
-    return T === scalartype(G) ? mul!(G, L * B, R, true, true) : G + L * B * R
+"""Add the compressed-core contribution to an owned thin frame cotangent."""
+function _add_core_cotangent(X, U, B)
+    B isa AbstractZero && return X
+    X isa AbstractZero && return U * B
+    T = promote_type(scalartype(X), scalartype(U), scalartype(B))
+    return T === scalartype(X) ? mul!(X, U, B, true, true) : X + U * B
+end
+
+"""Return the retained eigenpairs and the thin factor of the Hermitian input cotangent."""
+function _eigh_pullback_factor(A, alg::EighAdjoint{F, <:RetainedSubspace}) where {F}
+    (D, U, err), back = _frame_rule(A, EighAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
+    factor(dB, dU) = _add_core_cotangent(back(dU), U, dB isa AbstractZero ? dB : project_hermitian(dB))
+    return (copy!(similar(A, space(D)), D), U, err), factor
 end
 
 function ChainRulesCore.rrule(
         ::typeof(eigh_trunc!), A, alg::EighAdjoint{F, <:RetainedSubspace}
     ) where {F}
-    (D, U, err), back = _frame_rule(A, EighAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
+    result, factor = _eigh_pullback_factor(A, alg)
+    _, U, _ = result
     pullback = _factor_pullback(Val(2)) do dB, dU
-        return _add_core_cotangent(back(dU), U, dB isa AbstractZero ? dB : project_hermitian(dB), U')
+        return project_hermitian!(factor(dB, dU) * U')
     end
-    return (copy!(similar(A, space(D)), D), U, err), pullback
+    return result, pullback
 end
 
 """Adjoint of the relative left/right frame rotation in a balanced SVD."""
@@ -186,13 +197,26 @@ function _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
     return B + rotation
 end
 
+"""Return the balanced SVD and thin factors of its input cotangent ``X V^† + U Y^†``."""
+function _svd_pullback_factors(A, alg::SVDAdjoint{F, <:RetainedSubspace}) where {F}
+    (U, S, Vh, err), back = _frame_rule(A, SVDAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
+    function factors(dU, dB, dVh)
+        X, Yh = back(dU, dVh)
+        B = _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
+        return _add_core_cotangent(X, U, B), Yh
+    end
+    return (U, copy!(similar(A, space(S)), S), Vh, err), factors
+end
+
 function ChainRulesCore.rrule(
         ::typeof(svd_trunc!), A, alg::SVDAdjoint{F, <:RetainedSubspace}
     ) where {F}
-    (U, S, Vh, err), back = _frame_rule(A, SVDAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
+    result, factors = _svd_pullback_factors(A, alg)
+    U, _, Vh, _ = result
     pullback = _factor_pullback(Val(3)) do dU, dB, dVh
-        B = _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
-        return _add_core_cotangent(back(dU, dVh), U, B, Vh)
+        X, Yh = factors(dU, dB, dVh)
+        G = X * Vh
+        return Yh isa AbstractZero ? G : mul!(G, U, Yh, true, true)
     end
-    return (U, copy!(similar(A, space(S)), S), Vh, err), pullback
+    return result, pullback
 end

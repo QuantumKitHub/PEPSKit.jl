@@ -221,27 +221,28 @@ function _ec_pullback(
     A = _twist_for_adjoint!(temps, A0, allocator; open = (3, 4), always = (1,))
     Ā = _twist_for_adjoint!(temps, Ā0, allocator; open = (3, 4))
     Tel = promote_type(scalartype(ΔEC), scalartype(A))
+    # Keep the first product in contraction order, then group each edge's legs together.
     Δ_ket = _temp_contract!(
         temps, Tel, ΔEC, ((1, 3, 4, 6), (2, 5)), false, A, ((4, 3), (1, 2, 5)), true,
-        ((1, 3, 2, 4), (5, 6, 7)), allocator
+        ((1, 2, 3, 4), (5, 6, 7)), allocator
     )
-    @tensor allocator = allocator Δ_ket[χS χE DSb DEb; d DNt DWt] =
+    @tensor allocator = allocator Δ_ket[χS DSb χE DEb; d DNt DWt] =
         ΔEC[χS DSt DSb; χE DEt DEb] * conj(A[d; DNt DEt DSt DWt])
     ΔE1C = ΔE2 = nothing
     if any(env)
         Δ_sandwich = _temp_contract!(
-            temps, Tel, Δ_ket, ((1, 2, 6, 7), (5, 4, 3)), false, Ā, ((1, 3, 4), (2, 5)), false,
-            ((1, 2, 4, 3), (6, 5)), allocator
+            temps, Tel, Δ_ket, ((1, 3, 6, 7), (5, 4, 2)), false, Ā, ((1, 3, 4), (2, 5)), false,
+            ((1, 4, 6), (3, 5, 2)), allocator
         )
-        @tensor allocator = allocator Δ_sandwich[χS χE DWt DNt; DWb DNb] =
-            Δ_ket[χS χE DSb DEb; d DNt DWt] * Ā[d; DNb DEb DSb DWb]
+        @tensor allocator = allocator Δ_sandwich[χS DWt DWb; DNt DNb χE] =
+            Δ_ket[χS DSb χE DEb; d DNt DWt] * Ā[d; DNb DEb DSb DWb]
     end
     if env[1]
         E2t = _twist_for_adjoint!(
             temps, E2, allocator; contracted = (1,), open = (4,), always = (3,)
         )
         @tensor allocator = allocator ΔE1C[χS DWt DWb; χ2] :=
-            Δ_sandwich[χS χE DWt DNt; DWb DNb] * conj(E2t[χ2 DNt DNb; χE])
+            Δ_sandwich[χS DWt DWb; DNt DNb χE] * conj(E2t[χ2 DNt DNb; χE])
         twist!(ΔE1C, _sandwich_nondual_legs(A0, Ā0, 5))
     end
     if env[2]
@@ -249,7 +250,7 @@ function _ec_pullback(
             temps, E1C, allocator; contracted = (4,), open = (1,), always = (3,)
         )
         @tensor allocator = allocator ΔE2[χ2 DNt DNb; χE] :=
-            conj(E1Ct[χS DWt DWb; χ2]) * Δ_sandwich[χS χE DWt DNt; DWb DNb]
+            conj(E1Ct[χS DWt DWb; χ2]) * Δ_sandwich[χS DWt DWb; DNt DNb χE]
         twist!(ΔE2, _sandwich_nondual_legs(A0, Ā0, 2))
     end
     if !state
@@ -264,7 +265,7 @@ function _ec_pullback(
     @tensor allocator = allocator begin
         ΔA[d; DNt DEt DSt DWt] := (ΔEC[χS DSt DSb; χE DEt DEb] * Āk[d; DNb DEb DSb DWb]) *
             (conj(E1Ck[χS DWt DWb; χ2]) * conj(E2k[χ2 DNt DNb; χE]))
-        ΔĀ[d; DNb DEb DSb DWb] := conj(Δ_ket[χS χE DSb DEb; d DNt DWt]) *
+        ΔĀ[d; DNb DEb DSb DWb] := conj(Δ_ket[χS DSb χE DEb; d DNt DWt]) *
             (E1Cb[χS DWt DWb; χ2] * E2b[χ2 DNt DNb; χE])
     end
     _release!(allocator, cp, temps)
