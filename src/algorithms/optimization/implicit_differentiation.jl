@@ -92,6 +92,7 @@ The supported keywords are:
     - `:ManualIter` : Manual fixed-point iteration, see [`PEPSKit.ManualIter`](@ref) for details
 
 For a gauge-invariant observable, the differentiation sweep transports the retained frames and allows a full matrix variation of the compressed corner or singular block.
+For C4v eigenprojectors and simultaneous half-infinite SVD projectors with `TruncPullback`, Krylov solvers determine the complementary frame response jointly with the environment adjoint.
 The selected space must remain separated from the discarded spectrum even when it contains degenerate modes.
 See also [`fixedpoint_gradient`](@ref) for details on the underlying procedure.
 """
@@ -241,18 +242,22 @@ function _rrule(
         env_converged
     end
     alg_fixed = _fp_algorithm(alg)
-    (env_conv, info), sweep_back = _fp_sweep(config, state, env, alg_fixed, allocator)
+    (env_conv, info), sweep_back, frame = _fp_sweep(config, state, env, alg_fixed, allocator; solver = gradmode.solver_alg)
 
     # Align exactly the sweep whose factorization is cached by the pullback.
     signs = compute_relative_phases(env_conv, env, _scrambling_env_gauge(alg), allocator)
     align_back = _fp_alignment(env_conv, env, signs, allocator)
-    ∂f(y, which) = sweep_back(align_back(y), which)
+    function ∂f(y, which)
+        isnothing(frame) && return sweep_back(align_back(y), which)
+        return sweep_back(align_back(y[1]), which, y[2])
+    end
 
     function leading_boundary_fixed_pullback((Δenv′, Δinfo))
         Δenv = unthunk(Δenv′)
         Δenv isa AbstractZero && return NoTangent(), ZeroTangent(), Δenv, NoTangent()
         # evaluate the fixed-point gradient
-        ∂E∂env = _fp_gradient(Δenv, ∂f, gradmode.solver_alg)
+        source = isnothing(frame) ? Δenv : (Δenv, frame)
+        ∂E∂env = _fp_gradient(source, ∂f, gradmode.solver_alg)
         return NoTangent(), ZeroTangent(), ∂E∂env, NoTangent()
     end
 

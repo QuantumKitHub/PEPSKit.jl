@@ -68,6 +68,7 @@ function gradient_cases(model, ctmrg_alg, projector_alg)
         push!(cases, ("implicit, GMRES", :FullPullback, gradient_alg(:ImplicitGradient, :GMRES)))
     end
     if (ctmrg_alg, projector_alg) == (:SimultaneousCTMRG, :HalfInfiniteProjector)
+        push!(cases, ("fixed point, TruncPullback with Arnoldi", :TruncPullback, gradient_alg(:FixedPointGradient, :Arnoldi)))
         for solver in (:GeomSum, :ManualIter, :BiCGStab, :Arnoldi)
             push!(cases, ("fixed point, $solver", :FullPullback, gradient_alg(:FixedPointGradient, solver)))
         end

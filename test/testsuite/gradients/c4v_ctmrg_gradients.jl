@@ -50,6 +50,7 @@ function gradient_cases(projector_alg)
     return append!(
         cases, Any[
             ("fixed point, TruncPullback", :TruncPullback, gradient_alg(:FixedPointGradient, :GMRES)),
+            ("fixed point, TruncPullback with Arnoldi", :TruncPullback, gradient_alg(:FixedPointGradient, :Arnoldi)),
             ("fixed point, GeomSum", :FullPullback, gradient_alg(:FixedPointGradient, :GeomSum)),
             ("fixed point, ManualIter", :FullPullback, gradient_alg(:FixedPointGradient, :ManualIter)),
             ("fixed point, BiCGStab", :FullPullback, gradient_alg(:FixedPointGradient, :BiCGStab)),
