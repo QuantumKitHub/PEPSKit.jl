@@ -1,3 +1,15 @@
+using Test, Random, LinearAlgebra
+using Accessors, Adapt, ChainRulesCore, Zygote
+using PEPSKit, TensorKit
+using MatrixAlgebraKit: TruncatedAlgorithm
+
+function utility_retained_subspace(AT; eigh_alg = :QRIteration)
+    return @testset "Retained subspaces ($AT)" begin
+        test_retained_subspaces(AT, EighAdjoint; fwd_alg = (; alg = eigh_alg))
+        test_retained_subspaces(AT, SVDAdjoint)
+    end
+end
+
 """Check retained frames by finite differences and isolate an off-diagonal perturbation of an exact doublet."""
 function test_retained_subspaces(AT, factor; fwd_alg = (;))
     hermitian = factor === EighAdjoint
@@ -30,9 +42,8 @@ function test_retained_subspaces(AT, factor; fwd_alg = (;))
                 return real(dot(W, U * B * Vh) + dot(W', Vh' * iB * U') + dot(probe, U * iB * U'))
             end
             h = 1.0e-5
-            # Rank three keeps eigenvalues from both ends of the signed spectrum.
-            # At full rank the only remaining frame response is the rectangular null space.
-            ranks = reverse === :FullPullback ? (2, 3, 4) : (2,)
+            # Also exercise nonconsecutive signed eigenvalues or the rectangular null space.
+            ranks = reverse === :FullPullback ? (2, hermitian ? 3 : 4) : (2,)
             for rank in ranks
                 truncated = @set alg.fwd_alg.trunc = truncspace(ℂ^rank)
                 f(x) = objective(x, truncated)
