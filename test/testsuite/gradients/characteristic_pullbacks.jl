@@ -45,24 +45,28 @@ function test_sweep_pullback(psi, env, alg, allocator)
     expected, reference = Zygote.pullback(psi, env) do p, x
         first(PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(p), x, fixed, allocator))
     end
-    @test actual ≈ expected rtol = pullback_tol
+    @test typeof(actual)(normalize.(actual.corners), normalize.(actual.edges)) ≈ expected rtol = pullback_tol
     seed = typeof(actual)(randlike(actual.corners), randlike(actual.edges))
     signs = map(e -> randisometry(storagetype(e), space(e, 1) ← space(e, 1)), actual.edges)
     env isa C4vCTMRGEnv && fill!(signs, first(signs)) # one shared C4v gauge
+    # Compare the raw sweep followed by overlap fixing to AD through the normalized sweep.
+    align(x) = PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x, signs, allocator), env)
+    aligned, align_ref = Zygote.pullback(align, expected)
+    @test align(actual) ≈ aligned rtol = pullback_tol
     align_back, project = alignment(actual, env, signs, allocator)
-    b = project(seed)
+    b = align_back(project(seed))
     dp, dx = back(b, Val(:both))
-    rp, rx = reference(seed)
+    rp, rx = reference(only(align_ref(seed)))
     @test back(b, Val(:state))[1] ≈ dp
     @test gradient_error(back(b, Val(:env))[2], dx) < pullback_tol
     # Saved results must still match AD after the next call reuses the scratch space.
-    back(project(2 * seed), Val(:both))
+    back(align_back(project(2 * seed)), Val(:both))
     @test gradient_error(dp, rp) < pullback_tol
     @test gradient_error(dx, project(rx)) < pullback_tol
 
     if env isa C4vCTMRGEnv
         _, fold = Zygote.pullback(C4vCTMRGEnv, env.corners[1], env.edges[PEPSKit.NORTH])
-        @test gradient_error(b, fold(seed)) < pullback_tol
+        @test gradient_error(project(seed), fold(seed)) < pullback_tol
         # Both sweeps use the same edge projection. Its adjoint depends on the symmetry sector.
         e, d = env.edges[PEPSKit.NORTH], seed.edges[PEPSKit.NORTH]
         h = randlike(e)
@@ -70,9 +74,8 @@ function test_sweep_pullback(psi, env, alg, allocator)
         @test real(dot(d, PEPSKit._project_hermitian(h))) ≈ real(dot(only(project_back(d)), h)) atol = pullback_tol
     end
 
-    align(x) = PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x, signs, allocator), env)
-    _, align_ref = Zygote.pullback(align, actual)
-    @test gradient_error(align_back(b), project(only(align_ref(seed)))) < pullback_tol
+    _, raw_back = Zygote.pullback(align, actual)
+    @test gradient_error(b, project(only(raw_back(seed)))) < pullback_tol
     return nothing
 end
 

@@ -247,8 +247,10 @@ function _rrule(
     prepare_frames = gradmode.solver_alg isa KrylovKit.KrylovAlgorithm ? _augmented_frames : _standalone_frames
     env_conv, sweep_back, frame, alignment = _fp_sweep(config, state, env, alg_fixed, allocator; prepare_frames)
 
-    # Align exactly the sweep whose factorization is cached by the pullback.
-    signs = compute_relative_phases(env_conv, env, _scrambling_env_gauge(alg), allocator)
+    # Only the gauge search needs unit edges. In the aligned sweep the norm cancels
+    # between the tensor and its reference overlap, so use the raw output for both.
+    gauge_env = typeof(env_conv)(env_conv.corners, normalize.(env_conv.edges))
+    signs = compute_relative_phases(gauge_env, env, _scrambling_env_gauge(alg), allocator)
     align_back, project_source = alignment(env_conv, env, signs, allocator)
     function ∂f(y, which)
         isnothing(frame) && return sweep_back(align_back(y), which)

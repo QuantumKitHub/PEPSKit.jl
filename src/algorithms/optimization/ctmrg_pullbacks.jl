@@ -1,5 +1,6 @@
 # A sweep pullback accepts Val(:env), Val(:state) or Val(:both).
 # Each sweep selects its alignment rule so the source and the matvec use the same coordinates.
+# The manual sweeps leave corners and edges unnormalized until overlap fixing.
 # Krylov iterations only need the environment action, followed by a single state action.
 # Each returned cotangent must outlive the allocator checkpoint and the next application.
 
@@ -91,16 +92,14 @@ function _fp_corner(Q, PL, PR)
     L = twistdual(PR', codomainind(Q))
     R = twistdual(PL, codomainind(PL))
     X = L' * Q
-    C, normalize_back = rrule(normalize, X * R)
     Xt = twistdual(X', codomainind(R))
     Yt = twistdual!(Q * R, codomainind(Q))
-    function back!(dPL, dPR, Δ)
-        _, dC = normalize_back(Δ)
+    function back!(dPL, dPR, dC)
         mul!(dPL, Xt, dC, true, true)
         mul!(dPR, dC, Yt', true, true)
         return L * dC
     end
-    return C, back!
+    return X * R, back!
 end
 
 """Retain automatic differentiation for contraction schemes without a manual sweep adjoint."""
@@ -137,11 +136,10 @@ function _fp_sweep(
     PL, PR = map(p -> p.PL, projectors), map(p -> p.PR, projectors)
     compressed = map(coordinates) do co
         C, corner_back! = _fp_corner(Q[co...], PL[co...], PR[_prev_coordinate(co, nr, nc)...])
-        raw_edge, edge_back = _fp_edge(
+        E, edge_back = _fp_edge(
             env.edges[_above(co, nr, nc)...], PL[co...], PR[_left_projector(co, nr, nc)...], O[co...], allocator
         )
-        E, normalize_E_back = rrule(normalize, raw_edge)
-        (; C, E, corner_back!, normalize_E_back, edge_back)
+        (; C, E, corner_back!, edge_back)
     end
     result = CTMRGEnv(map(x -> x.C, compressed), map(x -> x.E, compressed))
     function back(Δ, which::Val{wrt}, z = nothing) where {wrt}
@@ -151,8 +149,7 @@ function _fp_sweep(
         dO = wrt === :env ? nothing : similar(O)
         for co in coordinates
             c = compressed[co...]
-            _, dEraw = c.normalize_E_back(Δ.edges[co...])
-            de, dl, dr, da = c.edge_back(dEraw, which)
+            de, dl, dr, da = c.edge_back(Δ.edges[co...], which)
             dPL[co...] = dl
             dPR[_left_projector(co, nr, nc)...] = dr
             wrt === :state || (dE[_above(co, nr, nc)...] = de)
@@ -201,15 +198,11 @@ function _fp_sweep(
     p = _set_decomposition_truncation(alg.projector_alg, truncation_strategy(alg.projector_alg, Hn))
     (D, U, _), factor, frame = _retained_factors(Hn, decomposition_algorithm(p), prepare_frames)
     Eraw, bE = _fp_edge(env.edges[NORTH], U, U', O, allocator)
-    C, normalize_back = rrule(normalize, D)
-    E, edge_back = rrule_via_ad(config, c4v_renormalize_edge, Eraw)
     function back((ΔC, ΔE), which::Val{wrt}, z = nothing) where {wrt}
-        _, dD = normalize_back(ΔC)
-        _, dE = edge_back(ΔE)
-        de, dl, dr, da = bE(unthunk(dE), which)
+        de, dl, dr, da = bE(_project_hermitian_pullback(ΔE), which)
         # The normalized corner and isometry are invariant under positive scaling of H.
         X, next_frame = factor(
-            unthunk(dD) / nH, scale!(VI.add!!(dl, dr'), inv(nH)), z, Val(wrt !== :state)
+            ΔC / nH, scale!(VI.add!!(dl, dr'), inv(nH)), z, Val(wrt !== :state)
         )
         de1, dc, de2, dq = bQ(which) do dH
             project_hermitian!(mul!(dH, X, U'))
@@ -223,7 +216,7 @@ function _fp_sweep(
         end
         return dp, isnothing(z) || wrt === :state ? dx : (dx, next_frame)
     end
-    return C4vCTMRGEnv(C, E), back, frame, _c4v_fp_alignment
+    return C4vCTMRGEnv(D, _project_hermitian(Eraw)), back, frame, _c4v_fp_alignment
 end
 
 """Pull back `x / dot(r, x)` with the reference tensor held fixed."""
