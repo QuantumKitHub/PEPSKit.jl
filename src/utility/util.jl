@@ -92,7 +92,7 @@ function _root_kernel(f, C)
     return F
 end
 
-"""Inverse square root at a diagonal primal; tol is a relative cutoff, disabled with tol=0."""
+"""Evaluate the inverse square root at a diagonal primal with a relative cutoff disabled by `tol = 0`."""
 inv_squareroot(t::AbstractTensorMap; tol::Real = eps(real(scalartype(t)))^(3 / 4)) = sdiag_pow(t, -0.5; tol)
 
 """Divided difference across the inverse-root cutoff, including the zero-support block."""
@@ -120,13 +120,7 @@ function _root_kernel(::typeof(inv_squareroot), C, t)
     for (c, b) in blocks(C)
         x = diagview(block(t, c))
         d = diagview(b)
-        if any(iszero, d)
-            block(F, c) .= conj.(_inv_root_slope.(x, transpose(x), d, transpose(d)))
-        else
-            r = x .* d # Square roots of the input's diagonal entries.
-            # Differentiate C = inv(sqrt(t)): dC = -C d(sqrt(t)) C.
-            block(F, c) .= conj.(-(d .* transpose(d)) ./ (r .+ transpose(r)))
-        end
+        block(F, c) .= conj.(_inv_root_slope.(x, transpose(x), d, transpose(d)))
     end
     return F
 end
@@ -140,9 +134,6 @@ function _root_pullback(t::AbstractTensorMap, F::AbstractTensorMap)
     end
     return rpb
 end
-
-"""Pull back an inverse from its cached value."""
-_inv_pullback(Δ, i) = -(i' * Δ * i')
 
 """
     absorb_s(U::AbstractTensorMap, S::DiagonalTensorMap, V::AbstractTensorMap)

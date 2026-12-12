@@ -1,16 +1,22 @@
-"""Select a local basis for the retained subspaces while differentiating one CTMRG sweep."""
+"""
+Transport the retained subspaces during a CTMRG sweep with a full matrix cotangent for the compressed core.
+Only the relative rotation of the left and right SVD frames is fixed by the core.
+The common rotation is a gauge freedom, so no inverse gaps within the retained spectrum are needed.
+"""
 struct RetainedSubspace{A}
     alg::A
 end
 
-# Keep the diagonal primal in a dense container so its cotangent can be a full matrix.
+"""Store a diagonal spectrum in the input scalar type so its tangent can be a full matrix."""
+_dense_core(A, D) = copy!(similar(A, space(D)), D)
+
 function MatrixAlgebraKit.eigh_trunc!(A::TensorMap, alg::EighAdjoint{F, <:RetainedSubspace}) where {F}
     D, U, err = eigh_trunc!(A, alg.fwd_alg)
-    return copy!(similar(A, space(D)), D), U, err
+    return _dense_core(A, D), U, err
 end
 function MatrixAlgebraKit.svd_trunc!(A::TensorMap, alg::SVDAdjoint{F, <:RetainedSubspace}) where {F}
     U, S, Vh, err = svd_trunc!(A, alg.fwd_alg)
-    return U, copy!(similar(A, space(S)), S), Vh, err
+    return U, _dense_core(A, S), Vh, err
 end
 
 """Sum the complementary Sylvester series by doubling."""
@@ -71,14 +77,14 @@ function _frame_rule(A, alg::SVDAdjoint)
     U, S, Vh, err = svd_trunc(A, alg)
     residual, weights = _frame_operator!(copy!(similar(A, space(A)), A), U, S, Vh)
     solver = _svd_frame_solver(alg.rrule_alg, S)
-    function frame_back(dU, dVh)
+    function frame_back(dU, dVh, Cu, Cv)
         dU isa AbstractZero && dVh isa AbstractZero && return dU, dVh
         X, Yh = similar(U), similar(Vh)
         for c in blocksectors(S)
             u, vh = block(U, c), block(Vh, c)
             w = diagview(block(weights, c))
-            left = dU isa AbstractZero ? zero(u) : (block(dU, c) - u * (u' * block(dU, c))) .* transpose(w)
-            right = dVh isa AbstractZero ? zero(vh') : (block(dVh, c)' - vh' * (vh * block(dVh, c)')) .* transpose(w)
+            left = dU isa AbstractZero ? zero(u) : (block(dU, c) - u * block(Cu, c)) .* transpose(w)
+            right = dVh isa AbstractZero ? zero(vh') : (block(dVh, c)' - vh' * block(Cv, c)) .* transpose(w)
             x, y = _coupled_frames(block(residual, c), w, left, right, solver)
             copyto!(block(X, c), x)
             copyto!(block(Yh, c), y')
@@ -91,31 +97,35 @@ end
 """Take the reciprocal on the nonzero support of a retained spectrum."""
 _support_inv(s) = iszero(s) ? zero(s) : inv(s)
 
-"""Cache inverse gaps only between retained and discarded modes."""
-function _cross_gaps(d, s, kept, atol, sign)
+"""Find the discarded columns in a sector, including nonconsecutive choices for signed eigenvalues."""
+function _discarded_indices(d, kept)
     discarded = similar(d, Bool)
     fill!(discarded, true)
     discarded[kept] .= false
-    return broadcast(discarded, d, transpose(s)) do active, di, sj
+    return findall(discarded)
+end
+
+"""Cache the reciprocal differences or sums between discarded and retained modes."""
+function _cross_gaps(d, s, atol, sign)
+    return broadcast(d, transpose(s)) do di, sj
         gap = sj + sign * di
-        return active && abs(gap) > atol ? inv(gap) : zero(gap)
+        return abs(gap) > atol ? inv(gap) : zero(gap)
     end
 end
 
 """Solve the Hermitian frame equation in the cached full eigenbasis."""
 function _frame_rule(A, alg::EighAdjoint{F, <:FullPullback}) where {F}
     (D, Q), (B, U), inds, err = _split_full(A, alg)
-    gaps = map(collect(blocksectors(B))) do c
-        gap = _cross_gaps(
-            diagview(block(D, c)), diagview(block(B, c)), inds[c], alg.rrule_alg.degeneracy_atol, -1
-        )
-        return c => gap
+    cache = map(collect(blocksectors(B))) do c
+        d, s = diagview(block(D, c)), diagview(block(B, c))
+        drop = _discarded_indices(d, inds[c])
+        gap = _cross_gaps(d[drop], s, alg.rrule_alg.degeneracy_atol, -1)
+        return (c, block(Q, c)[:, drop], gap)
     end
     function frame_back(dU)
         dU isa AbstractZero && return dU
         X = similar(U)
-        for (c, gap) in gaps
-            q = block(Q, c)
+        for (c, q, gap) in cache
             a = q' * block(dU, c)
             a .*= gap
             mul!(block(X, c), q, a)
@@ -128,28 +138,31 @@ end
 """Solve the coupled left/right frame equations in the cached compact singular bases."""
 function _frame_rule(A, alg::SVDAdjoint{F, <:FullPullback}) where {F}
     (L, D, Rh), (U, S, Vh), inds, err = _split_full(A, alg)
-    gaps = map(collect(blocksectors(S))) do c
+    cache = map(collect(blocksectors(S))) do c
         d, s = diagview(block(D, c)), diagview(block(S, c))
-        gap(sign) = _cross_gaps(d, s, inds[c], alg.rrule_alg.degeneracy_atol, sign)
-        return (c, gap(-1), gap(1))
+        drop = _discarded_indices(d, inds[c])
+        discarded = d[drop]
+        gap(sign) = _cross_gaps(discarded, s, alg.rrule_alg.degeneracy_atol, sign)
+        return (c, block(L, c)[:, drop], block(Rh, c)[drop, :], gap(-1), gap(1))
     end
-    function frame_back(dU, dVh)
+    function frame_back(dU, dVh, Cu, Cv)
         dU isa AbstractZero && dVh isa AbstractZero && return dU, dVh
         X, Yh = similar(U), similar(Vh)
-        for (c, minus, plus) in gaps
-            l, rh, u, vh = block.((L, Rh, U, Vh), Ref(c))
+        for (c, l, rh, minus, plus) in cache
+            u, vh = block(U, c), block(Vh, c)
             du = dU isa AbstractZero ? zero(u) : block(dU, c)
             dv = dVh isa AbstractZero ? zero(vh') : block(dVh, c)'
             a, b = l' * du, rh * dv
             x, yh = block(X, c), block(Yh, c)
             # A rectangular compact SVD leaves a null space on its longer side.
-            s = block(S, c)
-            left_null, right_null = size(l, 1) > size(l, 2), size(rh, 2) > size(rh, 1)
+            left_null = size(u, 1) > size(vh, 2) && !(dU isa AbstractZero)
+            right_null = size(vh, 2) > size(u, 1) && !(dVh isa AbstractZero)
             if left_null
-                x .= (du - l * a) * Diagonal(_support_inv.(diagview(s)))
+                x .= (du - u * block(Cu, c) - l * a) .* transpose(_support_inv.(diagview(block(S, c))))
             elseif right_null
-                yh .= Diagonal(_support_inv.(diagview(s))) * (dv - rh' * b)'
+                yh .= _support_inv.(diagview(block(S, c))) .* (dv - vh' * block(Cv, c) - rh' * b)'
             end
+            # In the discarded basis the sum and difference of the two equations decouple.
             sum_part = @. minus * (a + b) / 2
             @. b = plus * (a - b) / 2
             @. a = sum_part + b
@@ -162,62 +175,62 @@ function _frame_rule(A, alg::SVDAdjoint{F, <:FullPullback}) where {F}
     return (U, S, Vh, err), frame_back
 end
 
-"""Use the standalone frame solve when the outer solver carries no auxiliary frame."""
-function _frame_rule(A, alg, solver)
+"""Solve the frame adjoint locally at each pullback."""
+function _standalone_frames(A, alg)
     result, back = _frame_rule(A, alg)
     frames(_, _, ds...) = (back(ds...), nothing)
     return result, frames, nothing
 end
 
-"""Apply one stationary update of the complementary frame equation."""
-function _frame_update!(out, residual, previous, source, weights)
-    mul!(out, residual, previous)
-    for (c, b) in blocks(out)
-        b .= (b .+ block(source, c)) .* transpose(diagview(block(weights, c)))
-    end
-    return out
+# The augmented sweep owns A and uses its storage for the residual.
+# Its caller already has the forward truncation error, so avoid reconstructing A twice.
+"""Use the standalone adjoint for decompositions without an auxiliary frame equation."""
+_augmented_frames(A, alg) = _standalone_frames(A, alg)
+
+"""Project a frame seed onto the orthogonal complement without modifying the seed."""
+_frame_source(dU, U, overlap) = mul!(copy(dU), U, overlap, -1, 1)
+
+"""
+Eliminate the left frame from ``X S = L + R Y`` and ``Y S = M + R^† X`` in one application of the outer operator.
+The Krylov vector stores ``Z = Y S`` so the residual is measured in the units of the source.
+Use the owned projected seeds `L` and `M` as workspace and skip the right equation in the final state pullback.
+"""
+function _coupled_step!(Y, R, weights, L, M)
+    X = rmul!(mul!(L, R, Y, true, true), weights)
+    isnothing(M) && return X, Y, nothing
+    next = mul!(M, R', X, true, true)
+    return X, mul!(Y, next, weights), next
 end
 
-"""Carry the complementary eigenframe in the outer Krylov solve for a truncated eigh."""
-function _frame_rule(A, alg::EighAdjoint{F, TruncPullback}, ::KrylovKit.KrylovAlgorithm) where {F}
-    D, U, err = eigh_trunc(A, alg.fwd_alg)
+"""
+Use the Hermitian specialization of the coupled frame equations with equal left and right sources.
+Since ``R = R^†``, the two frames coincide at the solution whenever the retained and discarded magnitudes are separated.
+Their common value solves ``Y D = (I - U U^†) ΔU + R Y`` even for signed eigenvalues.
+"""
+function _augmented_frames(A, alg::EighAdjoint{F, TruncPullback}) where {F}
+    D, U = eigh_trunc_no_error(A, alg.fwd_alg)
     residual, weights = _frame_operator!(A, U, D, U')
-    function back(z, ::Val{update}, dU) where {update}
-        if update
-            source = mul!(dU, U, U' * dU, -1, 1)
-            x, y = similar(z), similar(z)
-            # Four stationary steps precondition the same frame equation z D = source + residual * z.
-            for _ in 1:2
-                _frame_update!(x, residual, z, source, weights)
-                z = _frame_update!(y, residual, x, source, weights)
-            end
-        end
-        return copy(z), z # The core is accumulated in the first result.
+    function back(Z, ::Val{update}, dU) where {update}
+        Y = Z * weights
+        update || return Y, nothing
+        source = _frame_source(dU, U, U' * dU)
+        _, frame, next = _coupled_step!(Y, residual, weights, copy(source), source)
+        return frame, next
     end
-    return (D, U, err), back, zero(U)
+    return (D, U, nothing), back, zero(U)
 end
 
 """Carry the scaled right singular frame in the outer Krylov solve for a truncated SVD."""
-function _frame_rule(A, alg::SVDAdjoint{F, TruncPullback}, ::KrylovKit.KrylovAlgorithm) where {F}
-    U, S, Vh, err = svd_trunc(A, alg.fwd_alg)
+function _augmented_frames(A, alg::SVDAdjoint{F, TruncPullback}) where {F}
+    U, S, Vh = svd_trunc_no_error(A, alg.fwd_alg)
     residual, weights = _frame_operator!(A, U, S, Vh)
-    function back(z, ::Val{update}, dU, dVh) where {update}
-        left = mul!(copy(dU), U, U' * dU, -1, 1)
-        X, Y = similar(U), z * weights
-        # X S = left + residual * Y and Y S = right + residual' * X.
-        # Store z = Y S so the outer solver measures the residual in the units of the source.
-        if update
-            right = mul!(copy(dVh'), Vh', Vh * dVh', -1, 1)
-            for _ in 1:2
-                _frame_update!(X, residual, Y, left, weights)
-                _frame_update!(Y, residual', X, right, weights)
-            end
-        else
-            _frame_update!(X, residual, Y, left, weights)
-        end
-        return (X, Y'), update ? Y * S : nothing
+    function back(Z, ::Val{update}, dU, dVh, Cu, Cv) where {update}
+        left = _frame_source(dU, U, Cu)
+        right = update ? _frame_source(dVh', Vh', Cv) : nothing
+        X, Y, next = _coupled_step!(Z * weights, residual, weights, left, right)
+        return (X, Y'), next
     end
-    return (U, S, Vh, err), back, zero(Vh')
+    return (U, S, Vh, nothing), back, zero(Vh')
 end
 
 """Add the compressed-core contribution to an owned thin frame cotangent."""
@@ -229,13 +242,13 @@ function _add_core_cotangent(X, U, B)
 end
 
 """Return the retained eigenpairs and the thin factor of the Hermitian input cotangent."""
-function _retained_factors(A, alg::EighAdjoint{F, <:RetainedSubspace}, solver = nothing) where {F}
-    (D, U, err), frames, z₀ = _frame_rule(A, EighAdjoint(alg.fwd_alg, alg.rrule_alg.alg), solver)
+function _retained_factors(A, alg::EighAdjoint{F, <:RetainedSubspace}, prepare_frames = _standalone_frames) where {F}
+    (D, U, err), frames, z₀ = prepare_frames(A, EighAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
     function factor(dB, dU, z = nothing, update = Val(false))
         X, next = frames(z, update, dU)
         return _add_core_cotangent(X, U, dB isa AbstractZero ? dB : project_hermitian(dB)), next
     end
-    return (copy!(similar(A, space(D)), D), U, err), factor, z₀
+    return (_dense_core(A, D), U, err), factor, z₀
 end
 
 function ChainRulesCore.rrule(
@@ -251,11 +264,9 @@ function ChainRulesCore.rrule(
 end
 
 """Adjoint of the relative left/right frame rotation in a balanced SVD."""
-function _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
+function _svd_core_cotangent(S, dB, left, right)
     B = dB isa AbstractZero ? dB : project_hermitian(dB)
-    dU isa AbstractZero && dVh isa AbstractZero && return B
-    left = dU isa AbstractZero ? dU : U' * dU
-    right = dVh isa AbstractZero ? dVh : Vh * dVh'
+    left isa AbstractZero && right isa AbstractZero && return B
     rotation = project_antihermitian(left - right)
     # With U' dU = -V' dV = K, the in-frame perturbation is dB + K S + S K.
     # Its Hermitian part changes the core; its anti-Hermitian part fixes the relative rotation.
@@ -267,14 +278,17 @@ function _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
 end
 
 """Return the balanced SVD and thin factors of its input cotangent ``X V^† + U Y^†``."""
-function _retained_factors(A, alg::SVDAdjoint{F, <:RetainedSubspace}, solver = nothing) where {F}
-    (U, S, Vh, err), frames, z₀ = _frame_rule(A, SVDAdjoint(alg.fwd_alg, alg.rrule_alg.alg), solver)
+function _retained_factors(A, alg::SVDAdjoint{F, <:RetainedSubspace}, prepare_frames = _standalone_frames) where {F}
+    (U, S, Vh, err), frames, z₀ = prepare_frames(A, SVDAdjoint(alg.fwd_alg, alg.rrule_alg.alg))
     function factors(dU, dB, dVh, z = nothing, update = Val(false))
-        (X, Yh), next = frames(z, update, dU, dVh)
-        B = _svd_core_cotangent(U, S, Vh, dU, dB, dVh)
+        # The same overlaps enter the relative rotation and the complementary projections.
+        Cu = dU isa AbstractZero ? dU : U' * dU
+        Cv = dVh isa AbstractZero ? dVh : Vh * dVh'
+        (X, Yh), next = frames(z, update, dU, dVh, Cu, Cv)
+        B = _svd_core_cotangent(S, dB, Cu, Cv)
         return (_add_core_cotangent(X, U, B), Yh), next
     end
-    return (U, copy!(similar(A, space(S)), S), Vh, err), factors, z₀
+    return (U, _dense_core(A, S), Vh, err), factors, z₀
 end
 
 function ChainRulesCore.rrule(

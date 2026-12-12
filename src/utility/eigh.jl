@@ -197,20 +197,18 @@ end
 _default_eigh_rrule_alg(::IterEigh) = :TruncPullback
 
 # Compute eigh data block-wise using KrylovKit algorithm
-function MatrixAlgebraKit.eigh_trunc!(f, alg::TruncatedAlgorithm{<:IterEigh})
-    D, V = if isempty(blocksectors(f))
-        # early return
-        truncation_error = zero(real(scalartype(f)))
-        MatrixAlgebraKit.initialize_output(eigh_full!, f, QRIteration()) # specified algorithm doesn't matter here
-    else
-        eighdata, dims = _compute_eighdata!(f, alg.alg, alg.trunc)
-        _create_eightensors(f, eighdata, dims)
+function MatrixAlgebraKit.eigh_trunc_no_error!(f, alg::TruncatedAlgorithm{<:IterEigh})
+    if isempty(blocksectors(f))
+        return MatrixAlgebraKit.initialize_output(eigh_full!, f, QRIteration())
     end
+    eighdata, dims = _compute_eighdata!(f, alg.alg, alg.trunc)
+    return _create_eightensors(f, eighdata, dims)
+end
 
-    # construct info NamedTuple
+function MatrixAlgebraKit.eigh_trunc!(f, alg::TruncatedAlgorithm{<:IterEigh})
+    D, V = eigh_trunc_no_error!(f, alg)
     truncation_error =
-        alg.trunc isa NoTruncation ? abs(zero(scalartype(f))) : norm(V * D * V' - f)
-
+        (alg.trunc isa NoTruncation || isempty(blocksectors(f))) ? zero(real(scalartype(f))) : norm(V * D * V' - f)
     return D, V, truncation_error
 end
 

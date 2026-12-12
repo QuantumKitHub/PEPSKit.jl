@@ -44,11 +44,6 @@ function _temp!(temps, X, allocator, TX = scalartype(X))
     return t
 end
 
-"""Allocate zero cotangents for intermediate tensors within the current allocator checkpoint."""
-function _temp_zeros_like!(temps, X, allocator, T = scalartype(first(X)))
-    return map(x -> zerovector!(_temp!(temps, x, allocator, T)), X)
-end
-
 """
     _temp_contract!(temps, T, A, pA, conjA, B, pB, conjB, pAB, allocator) -> t
 
@@ -132,21 +127,14 @@ function _absorb_right_pullback!(ΔX, Δ, A, X, allocator)
     return ΔA
 end
 
-"""Pull back `contract_EPL` to the edge, left projector and site sandwich."""
-_epl_pullback(Δ, E, PL, O, allocator, flags...) =
-    _site_pullback(Val(:edge), Δ, E, PL, O, allocator, flags...)
-
-"""Pull back an enlarged northwest corner to the two boundary factors `E1 * C` and `E2` and the site sandwich."""
-_ec_pullback(Δ, E1C, E2, O, allocator, flags...) =
-    _site_pullback(Val(:corner), Δ, E1C, E2, O, allocator, flags...)
-
 """
 Pull a site contraction back to its two boundary factors and its ket/bra pair, as selected by `env` and `state`.
+The boundary factors are `(E, PL)` for `:edge` and `(E1 * C, E2)` for `:corner`.
 For both geometries, `ΔLR[i la lb; ra rb j]` groups the legs of the left and right boundary factors.
 """
 function _site_pullback(
         ::Val{geometry}, Δ, L, R, O::PEPSSandwich, allocator,
-        ::Val{state} = Val(false), ::Val{env} = Val((true, true))
+        ::Val{state}, ::Val{env}
     ) where {geometry, state, env}
     corner = geometry === :corner
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
@@ -246,14 +234,3 @@ end
 The cotangents `Δ` projected onto the types of the inputs `X`, elementwise.
 """
 _project_like(Δ, X) = map((d, x) -> ProjectTo(x)(d), Δ, X)
-
-"""Pull back normalization at ``y = x / n``, using `VI.add!!` to reuse an owned cotangent."""
-function _normalize_pullback(Δ, y, n, combine = add)
-    return ProjectTo(y)(scale!(combine(Δ, y, -real(dot(y, Δ))), inv(n)))
-end
-
-"""Pull back normalization when only the unnormalized primal is available."""
-function _normalize_pullback(Δ, x)
-    n = norm(x)
-    return _normalize_pullback(Δ, x / n, n)
-end

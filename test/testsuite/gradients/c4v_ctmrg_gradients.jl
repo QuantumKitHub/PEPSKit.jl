@@ -91,6 +91,11 @@ end
 
 function gradients_c4v(AT; minimal::Bool = false)
     return @testset "C4v CTMRG gradients ($AT)" verbose = true begin
+        @testset "Degenerate eigenvalues, D = 2, χ = 4" begin
+            full = c4v_ctmrg_alg(:C4vEighProjector)
+            truncated = c4v_ctmrg_alg(:C4vEighProjector, :TruncPullback)
+            test_degenerate_gradient(AT, full, truncated)
+        end
         @testset "$palg, D = 2, χ = 6" for palg in projector_algs
             test_c4v_gradients(AT, palg, 2, 6, gradient_cases(palg))
         end

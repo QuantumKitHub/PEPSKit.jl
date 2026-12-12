@@ -267,6 +267,20 @@ end
 # Partial contractions
 # --------------------
 
+"""Rotate each site sandwich to the north-facing convention used by the sweep adjoints."""
+function _north_sandwiches(network, coordinates)
+    return map(coordinates) do (dir, r, c)
+        _rotate_north_localsandwich(network[r, c], dir)
+    end
+end
+
+"""Complete a corner enlargement from the cached product of the west edge and corner."""
+function _enlarge_northwest_corner(EC, E, O::PEPSSandwich, allocator)
+    return @tensor allocator = allocator Q[a s1 s2; b e1 e2] :=
+        EC[a w1 w2; c] * E[c n1 n2; b] *
+        ket(O)[d; n1 e1 s1 w1] * conj(bra(O)[d; n2 e2 s2 w2])
+end
+
 function contract_EPL(
         E::EdgeTensor{S, 3}, PL::LeftProjector{S, 3}, O::PEPSSandwich, allocator
     ) where {S}
@@ -476,15 +490,13 @@ function halfinfinite_characteristic_equation(n, C, E, u, s, v, Ufp, Vfp, iSfp, 
     end
 
     # enlarged corners as northwest corners of the rotated sandwiches
-    Or = map(coordinates) do co
-        dir, r, c = co
-        return _rotate_north_localsandwich(n[r, c], dir)
+    Or = _north_sandwiches(n, coordinates)
+    EiCi = map(coordinates) do co
+        return E[_left(co, nrows, ncols)...] * iCi[_above_left(co, nrows, ncols)...]
     end
     EC = map(coordinates) do co
-        l = _left(co, nrows, ncols)
-        al = _above_left(co, nrows, ncols)
         ab = _above(co, nrows, ncols)
-        return enlarge_northwest_corner(E[l...], iCi[al...], E[ab...], Or[co...], allocator)
+        return _enlarge_northwest_corner(EiCi[co...], E[ab...], Or[co...], allocator)
     end
 
     # projectors
@@ -504,10 +516,6 @@ function halfinfinite_characteristic_equation(n, C, E, u, s, v, Ufp, Vfp, iSfp, 
         return absorb_left(PLpart[co...], is[co′...])
     end
 
-    # absorb corner into right side of edge
-    EiCi = map(coordinates) do co
-        return E[_left(co, nrows, ncols)...] * iCi[_above_left(co, nrows, ncols)...]
-    end
     # pre-contract the top edge and its sandwich into the left projector
     EPL = map(coordinates) do co
         return contract_EPL(E[_above(co, nrows, ncols)...], PL[co...], Or[co...], allocator)

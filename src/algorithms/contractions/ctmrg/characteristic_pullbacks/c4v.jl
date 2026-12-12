@@ -57,7 +57,9 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
         U[n wa wb; x] * ΔE´raw[x sa sb; e] + conj(EpC[w wa wb; n]) * ΔW[w sa sb; e]
 
     # EnVd = contract_EnVd(Eh, U, O), the network of contract_EPL
-    ΔEh_EnVd, ΔU, ΔO = _epl_pullback(ΔEnVd, Eh, U, O, allocator, Val(state), Val((!state, !state)))
+    ΔEh_EnVd, ΔU, ΔO = _site_pullback(
+        Val(:edge), ΔEnVd, Eh, U, O, allocator, Val(state), Val((!state, !state))
+    )
     _release!(allocator, cp, temps)
     state && return _state_cotangent(fill(ΔO, 1, 1), fill(O, 1, 1))
 

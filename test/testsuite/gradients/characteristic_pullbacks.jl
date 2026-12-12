@@ -36,12 +36,9 @@ end
 
 """Compare the cached fixed-point sweep and its gauge alignment with independent AD pullbacks."""
 function test_sweep_pullback(psi, env, alg, allocator)
-    if env isa C4vCTMRGEnv
-        corners = map(c -> copy!(similar(c, scalartype(env), space(c)), c), env.corners)
-        env = C4vCTMRGEnv(corners, env.edges)
-    end
+    env = PEPSKit._fp_environment(env, alg.projector_alg)
     fixed = PEPSKit._fp_algorithm(alg)
-    (actual, _), back, = PEPSKit._fp_sweep(Zygote.ZygoteRuleConfig(), psi, env, fixed, allocator)
+    actual, back, = PEPSKit._fp_sweep(Zygote.ZygoteRuleConfig(), psi, env, fixed, allocator)
     expected, reference = Zygote.pullback(psi, env) do p, x
         first(PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(p), x, fixed, allocator))
     end
@@ -55,6 +52,14 @@ function test_sweep_pullback(psi, env, alg, allocator)
     back(2 * seed, Val(:both))
     @test gradient_error(dp, rp) < pullback_tol
     @test gradient_error(dx, rx) < pullback_tol
+
+    if env isa C4vCTMRGEnv
+        # Both sweeps use the same edge projection. Its adjoint depends on the symmetry sector.
+        e, d = env.edges[PEPSKit.NORTH], seed.edges[PEPSKit.NORTH]
+        h = randlike(e)
+        _, project_back = Zygote.pullback(PEPSKit._project_hermitian, e)
+        @test real(dot(d, PEPSKit._project_hermitian(h))) ≈ real(dot(only(project_back(d)), h)) atol = pullback_tol
+    end
 
     signs = map(e -> randisometry(storagetype(e), space(e, 1) ← space(e, 1)), actual.edges)
     align(x) = PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x, signs, allocator), env)

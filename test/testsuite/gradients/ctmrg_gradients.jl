@@ -110,6 +110,11 @@ end
 
 function gradients_asymmetric(AT; minimal::Bool = false)
     return @testset "CTMRG gradients ($AT)" verbose = true begin
+        @testset "Degenerate singular values, D = 2, χ = 4" begin
+            full = ctmrg_algorithm(:SimultaneousCTMRG, :HalfInfiniteProjector)
+            truncated = ctmrg_algorithm(:SimultaneousCTMRG, :HalfInfiniteProjector, :TruncPullback)
+            test_degenerate_gradient(AT, full, truncated)
+        end
         @testset "$(model.name), $calg, $palg" for (model, (calg, palg)) in (
                 minimal ? minimal_combinations : ((m, f) for m in models for f in forward_algs)
             )

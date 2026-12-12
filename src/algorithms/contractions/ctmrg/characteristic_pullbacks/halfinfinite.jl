@@ -97,7 +97,7 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
     # the cotangents of the intermediates are temporaries from the allocator, freed when this
     # call returns
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
-    temp_zeros_like(X) = _temp_zeros_like!(temps, X, allocator, T)
+    temp_zeros_like(X) = map(x -> zerovector!(_temp!(temps, x, allocator, T)), X)
     ΔEiCiEPL = temp_zeros_like(EiCiEPL)
     ΔEPL = map(x -> _temp!(temps, x, allocator, T), EPL)
     ΔPR = temp_zeros_like(PR)
@@ -177,8 +177,9 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
         rv = _rightvec_invfroot_indices(co, nrows, ncols)
 
         # EPL = contract_EPL(E[ab], PL, Or)
-        ΔE_ab, ΔPL, ΔO_co = _epl_pullback(
-            ΔEPL[co...], E[ab...], PL[co...], Or[co...], allocator, Val(state), Val((!state, true))
+        ΔE_ab, ΔPL, ΔO_co = _site_pullback(
+            Val(:edge), ΔEPL[co...], E[ab...], PL[co...], Or[co...], allocator,
+            Val(state), Val((!state, true))
         )
         if state
             ΔO[co...] = _add_localsandwich(ΔO[co...], ΔO_co)
@@ -212,8 +213,8 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
         # EC = enlarge_northwest_corner(E[left], iCi[above_left], E[ab], Or), whose first two
         # factors are EiCi
         ab = _above(co, nrows, ncols)
-        ΔEiCi_co, ΔE_ab, ΔO_co = _ec_pullback(
-            ΔEC[co...], EiCi[co...], E[ab...], Or[co...], allocator,
+        ΔEiCi_co, ΔE_ab, ΔO_co = _site_pullback(
+            Val(:corner), ΔEC[co...], EiCi[co...], E[ab...], Or[co...], allocator,
             Val(state), Val((!state, !state))
         )
         if state
@@ -248,8 +249,9 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
         # isqsR = fourthroot(is' is),  isqsL = fourthroot(is is'),  is = inv(s)
         ΔtR = backR[co...](ΔisqsR[co...])[2]
         ΔtL = backL[co...](ΔisqsL[co...])[2]
-        add!(Δis[co...], is[co...] * (ΔtR + ΔtR') + (ΔtL + ΔtL') * is[co...])
-        add!(Δs[co...], _inv_pullback(Δis[co...], is[co...]))
+        is_co = is[co...]
+        add!(Δis[co...], is_co * (ΔtR + ΔtR') + (ΔtL + ΔtL') * is_co)
+        add!(Δs[co...], is_co' * Δis[co...] * is_co', -1)
     end
     _release!(allocator, cp, temps)
     return _project_like(ΔC, C), _project_like(ΔE, E), _project_like(Δu, U),

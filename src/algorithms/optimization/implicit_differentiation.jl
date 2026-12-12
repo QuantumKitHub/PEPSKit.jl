@@ -94,6 +94,8 @@ The supported keywords are:
 For a gauge-invariant observable, the differentiation sweep transports the retained frames and allows a full matrix variation of the compressed corner or singular block.
 For C4v eigenprojectors and simultaneous half-infinite SVD projectors with `TruncPullback`, Krylov solvers determine the complementary frame response jointly with the environment adjoint.
 The selected space must remain separated from the discarded spectrum even when it contains degenerate modes.
+The gradient assumes convergence of the gauge-aligned tensors.
+Near a degeneracy the spectra can converge earlier, in which case increasing `miniter` in the boundary algorithm can improve accuracy.
 See also [`fixedpoint_gradient`](@ref) for details on the underlying procedure.
 """
 struct FixedPointGradient{A} <: GradientAlgorithm{A}
@@ -220,6 +222,13 @@ function _fp_algorithm(alg::CTMRGAlgorithm)
     return @set fixed.projector_alg.decomposition_alg.rrule_alg = RetainedSubspace(p.decomposition_alg.rrule_alg)
 end
 
+"""Allow full Hermitian corner variations in the eigenprojector fixed-point solve."""
+_fp_environment(env, projector) = env
+function _fp_environment(env::C4vCTMRGEnv, ::C4vEighProjector)
+    corners = map(c -> _dense_core(env.edges[NORTH], c), env.corners)
+    return C4vCTMRGEnv(corners, env.edges)
+end
+
 # compute the CTMRG gradient through fixed-point differentiation
 function _rrule(
         gradmode::FixedPointGradient,
@@ -232,17 +241,11 @@ function _rrule(
     )
     _check_algorithm_combination(alg, gradmode)
 
-    env_converged, = leading_boundary(envinit, state, alg; allocator)
-
-    env = if env_converged isa C4vCTMRGEnv && alg.projector_alg isa C4vEighProjector
-        # Allow full Hermitian corner variations in the fixed-point linear solve.
-        corners = map(c -> copy!(similar(c, scalartype(env_converged), space(c)), c), env_converged.corners)
-        C4vCTMRGEnv(corners, env_converged.edges)
-    else
-        env_converged
-    end
+    env_converged, info = leading_boundary(envinit, state, alg; allocator)
+    env = _fp_environment(env_converged, alg.projector_alg)
     alg_fixed = _fp_algorithm(alg)
-    (env_conv, info), sweep_back, frame = _fp_sweep(config, state, env, alg_fixed, allocator; solver = gradmode.solver_alg)
+    prepare_frames = gradmode.solver_alg isa KrylovKit.KrylovAlgorithm ? _augmented_frames : _standalone_frames
+    env_conv, sweep_back, frame = _fp_sweep(config, state, env, alg_fixed, allocator; prepare_frames)
 
     # Align exactly the sweep whose factorization is cached by the pullback.
     signs = compute_relative_phases(env_conv, env, _scrambling_env_gauge(alg), allocator)
@@ -626,7 +629,8 @@ function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
         L = isqS[co′...]
         R = isqS[co...]
         Cc = C[co...]
-        Δx = _normalize_pullback(Δy, L * Cc * R)
+        _, normalize_back = rrule(normalize, L * Cc * R)
+        _, Δx = normalize_back(Δy)
         add!(ΔisqS[co′...], Δx * (Cc * R)')
         add!(ΔisqS[co...], (L * Cc)' * Δx)
         return L' * Δx * R'
@@ -640,7 +644,8 @@ function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
         L = isqS[co′...]
         R = isqS[co...]
         M = absorb_left(E[co...], L)
-        Δx = _normalize_pullback(Δy, absorb_right(M, R))
+        _, normalize_back = rrule(normalize, absorb_right(M, R))
+        _, Δx = normalize_back(Δy)
         add!(ΔisqS[co...], twistdual(M' * Δx, 1))
         return _absorb_left_pullback!(ΔisqS[co′...], Δx * twistdual(R, 1)', E[co...], L, allocator)
     end
