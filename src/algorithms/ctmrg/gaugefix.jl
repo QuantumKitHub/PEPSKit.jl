@@ -49,44 +49,80 @@ function fix_phases(env::AbstractCTMRGEnv, signs, corner_phases, edge_phases, al
     return env_fixed_global
 end
 
+# The edges in each row (north and south) or column (east and west) of the unit cell form a
+# single transfer matrix, and the gauge transformation at each of its edges follows from the
+# fixed point of that transfer matrix starting at that edge. These fixed points don't need
+# separate eigensolves: if ρ is the right fixed point of T₁T₂⋯Tₙ, then Tₙρ is that of
+# TₙT₁⋯Tₙ₋₁. So each row or column needs a single eigensolve per environment.
 function compute_relative_phases(
         envfinal::AbstractCTMRGEnv{C, T}, envprev::AbstractCTMRGEnv{C, T}, ::ScramblingEnvGauge, allocator
     ) where {C, T}
-
+    rows, cols = size(envfinal.edges)[2:3]
+    lines = map(1:4) do dir
+        nlines = dir in (NORTH, SOUTH) ? rows : cols
+        return map(i -> _relative_phases_line(envfinal, envprev, dir, i, allocator), 1:nlines)
+    end
     signs = map(eachcoordinate(envfinal, 1:4)) do (dir, r, c)
-        # Gather edge tensors and pretend they're InfiniteMPSs
-        if dir == NORTH
-            Tsprev = circshift(envprev.edges[dir, r, :], 1 - c)
-            Tsfinal = circshift(envfinal.edges[dir, r, :], 1 - c)
-        elseif dir == EAST
-            Tsprev = circshift(envprev.edges[dir, :, c], 1 - r)
-            Tsfinal = circshift(envfinal.edges[dir, :, c], 1 - r)
-        elseif dir == SOUTH
-            Tsprev = circshift(reverse(envprev.edges[dir, r, :]), c)
-            Tsfinal = circshift(reverse(envfinal.edges[dir, r, :]), c)
-        elseif dir == WEST
-            Tsprev = circshift(reverse(envprev.edges[dir, :, c]), r)
-            Tsfinal = circshift(reverse(envfinal.edges[dir, :, c]), r)
-        end
+        return dir in (NORTH, SOUTH) ? lines[dir][r][c] : lines[dir][c][r]
+    end
+    return signs
+end
 
-        # Random MPS of same bond dimension
-        M = map(Tsfinal) do t
-            randn(storagetype(T), codomain(t) ← domain(t))
-        end
+# gauge transformations relating the edges of `envprev` and `envfinal` along row `i` (north
+# and south) or column `i` (east and west), indexed by column or row
+function _relative_phases_line(
+        envfinal::AbstractCTMRGEnv{C, T}, envprev::AbstractCTMRGEnv, dir, i, allocator
+    ) where {C, T}
+    # "general" algorithm from https://arxiv.org/abs/2311.11894
+    start = dir in (NORTH, SOUTH) ? (dir, i, 1) : (dir, 1, i)
+    Tsprev = _edge_line(envprev, start)
+    Tsfinal = _edge_line(envfinal, start)
 
-        # Find right fixed points of mixed transfer matrices
-        eigsolve_alg = Arnoldi()
-        ρprev = right_transfermatrix_fixedpoint(Tsprev, M, eigsolve_alg; allocator)
-        ρfinal = right_transfermatrix_fixedpoint(Tsfinal, M, eigsolve_alg; allocator)
-
-        # Decompose and multiply
-        Qprev, = left_orth!(ρprev; positive = true)
-        Qfinal, = left_orth!(ρfinal; positive = true)
-
-        return Qprev * Qfinal'
+    # Random MPS of same bond dimension
+    M = map(Tsfinal) do t
+        randn(storagetype(T), codomain(t) ← domain(t))
     end
 
-    return signs
+    # Find right fixed points of mixed transfer matrices, and decompose
+    Qsprev = _line_fixedpoint_isometries(Tsprev, M, allocator)
+    Qsfinal = _line_fixedpoint_isometries(Tsfinal, M, allocator)
+    σs = map((Qprev, Qfinal) -> Qprev * Qfinal', Qsprev, Qsfinal)
+
+    # the k-th edge of the line sits at column or row k for north and east, and at column or
+    # row 1, n, n - 1, …, 2 for south and west (which run in reverse)
+    n = length(σs)
+    positions = dir in (NORTH, EAST) ? collect(1:n) : map(k -> mod1(2 - k, n), 1:n)
+    return σs[invperm(positions)]
+end
+
+# the edges of `env` along the row or column through `(dir, r, c)`, starting at `(dir, r, c)`
+# and pretending they're an InfiniteMPS
+function _edge_line(env, (dir, r, c))
+    return if dir == NORTH
+        circshift(env.edges[dir, r, :], 1 - c)
+    elseif dir == EAST
+        circshift(env.edges[dir, :, c], 1 - r)
+    elseif dir == SOUTH
+        circshift(reverse(env.edges[dir, r, :]), c)
+    else # dir == WEST
+        circshift(reverse(env.edges[dir, :, c]), r)
+    end
+end
+
+# isometries from the right fixed points of the mixed transfer matrices TₖTₖ₊₁⋯Tₖ₋₁ starting at
+# each of the tensors `tops[k]`, from a single eigensolve
+function _line_fixedpoint_isometries(tops, bottoms, allocator)
+    n = length(tops)
+    ρ₁ = right_transfermatrix_fixedpoint(tops, bottoms, Arnoldi(); allocator)
+    # ρs[k] = T_k ρs[k + 1], with ρs[n + 1] = ρs[1]
+    ρs = Vector{typeof(ρ₁)}(undef, n)
+    ρs[1] = ρ₁
+    ρ = ρ₁
+    for k in n:-1:2
+        ρ = normalize!(mps_transfer_right(ρ, tops[k], bottoms[k], allocator))
+        ρs[k] = ρ
+    end
+    return map(ρ -> first(left_orth!(ρ; positive = true)), ρs)
 end
 
 function compute_relative_phases(envfinal::C4vCTMRGEnv{C, T}, envprev::C4vCTMRGEnv{C, T}, ::ScramblingEnvGauge, allocator) where {C, T}
