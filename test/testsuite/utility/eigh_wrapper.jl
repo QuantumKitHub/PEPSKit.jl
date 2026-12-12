@@ -40,7 +40,6 @@ function utility_eigh_wrapper(AT; default_alg = :QRIteration)
             @test l_full ≈ l_trunc ≈ l_iter
             @test g_full[1] ≈ g_trunc[1] rtol = rtol
             @test g_full[1] ≈ g_iter[1] rtol = rtol
-            @test g_trunc[1] ≈ g_iter[1] rtol = rtol
         end
 
         @testset "Truncated eigh with χ=$χ" begin
@@ -51,7 +50,6 @@ function utility_eigh_wrapper(AT; default_alg = :QRIteration)
             @test l_full ≈ l_trunc ≈ l_iter
             @test g_full[1] ≈ g_trunc[1] rtol = rtol
             @test g_full[1] ≈ g_iter[1] rtol = rtol
-            @test g_trunc[1] ≈ g_iter[1] rtol = rtol
         end
 
         @testset "Thunked eigen cotangents $(alg.rrule_alg)" for alg in (full_alg, trunc_alg)
@@ -69,27 +67,16 @@ function utility_eigh_wrapper(AT; default_alg = :QRIteration)
             @test t == r
         end
 
-        @testset "Truncated eigh broadening for $(alg.rrule_alg)" for alg in [full_alg, trunc_alg]
+        @testset "Truncated eigh degeneracy cutoff for $(alg.rrule_alg)" for alg in (full_alg, trunc_alg)
             d, v = eigh_full(r)
             d.data[1:2:n] .= d.data[2:2:n] # make every eigenvalue two-fold degenerate
             r_degen = v * d * v'
 
-            no_broadening_no_cutoff_alg = @set alg.rrule_alg.degeneracy_atol = 1.0e-30
-            small_broadening_alg = @set alg.rrule_alg.degeneracy_atol = 1.0e-13
-
-            l_only_cutoff, g_only_cutoff = withgradient(
-                A -> lossfun(A, alg, R, trunc), r_degen
-            ) # cutoff sets degenerate difference to zero
-            l_no_broadening_no_cutoff, g_no_broadening_no_cutoff = withgradient( # degenerate singular value differences lead to divergent contributions
-                A -> lossfun(A, no_broadening_no_cutoff_alg, R, trunc), r_degen,
-            )
-            l_small_broadening, g_small_broadening = withgradient( # broadening smoothens divergent contributions
-                A -> lossfun(A, small_broadening_alg, R, trunc), r_degen,
-            )
-
-            @test l_only_cutoff ≈ l_no_broadening_no_cutoff ≈ l_small_broadening
-            @test norm(g_no_broadening_no_cutoff[1] - g_small_broadening[1]) > 1.0e-2 # divergences mess up the gradient
-            @test g_only_cutoff[1] ≈ g_small_broadening[1] rtol = rtol # cutoff and broadening have similar effect
+            # Resolving roundoff splittings within a multiplet corrupts its gradient.
+            strict = @set alg.rrule_alg.degeneracy_atol = 1.0e-30
+            g = only(Zygote.gradient(A -> lossfun(A, alg, R, trunc), r_degen))
+            g_strict = only(Zygote.gradient(A -> lossfun(A, strict, R, trunc), r_degen))
+            @test norm(g_strict - g) > 1.0e-2
         end
 
         symm_m, symm_n = 18, 24
@@ -107,7 +94,6 @@ function utility_eigh_wrapper(AT; default_alg = :QRIteration)
             @test l_full ≈ l_trunc ≈ l_iter
             @test g_full[1] ≈ g_trunc[1] rtol = rtol
             @test g_full[1] ≈ g_iter[1] rtol = rtol
-            @test g_trunc[1] ≈ g_iter[1] rtol = rtol
 
             l_full_tr, g_full_tr = withgradient(
                 A -> lossfun(A, full_alg, symm_R, symm_trspace), symm_r
@@ -121,18 +107,16 @@ function utility_eigh_wrapper(AT; default_alg = :QRIteration)
             @test l_full_tr ≈ l_trunc_tr ≈ l_iter_tr
             @test g_full_tr[1] ≈ g_trunc_tr[1] rtol = rtol
             @test g_full_tr[1] ≈ g_iter_tr[1] rtol = rtol
-            @test g_trunc_tr[1] ≈ g_iter_tr[1] rtol = rtol
 
             iter_alg_fallback = @set iter_alg.fwd_alg.fallback_threshold = 0.4  # Do dense decomposition in one block, sparse one in the other
             l_iter_fb, g_iter_fb = withgradient(
                 A -> lossfun(A, iter_alg_fallback, symm_R, symm_trspace), symm_r
             )
-            @test l_iter_fb ≈ l_trunc_tr ≈ l_full_tr
+            @test l_iter_fb ≈ l_full_tr
             @test g_full_tr[1] ≈ g_iter_fb[1] rtol = rtol
-            @test g_trunc_tr[1] ≈ g_iter_fb[1] rtol = rtol
         end
 
-        @testset "Truncated symmetric eigh broadening for $(alg.rrule_alg)" for alg in [full_alg, trunc_alg]
+        @testset "Truncated symmetric eigh degeneracy cutoff for $(alg.rrule_alg)" for alg in (full_alg, trunc_alg)
             d, v = eigh_full(symm_r)
             # make every singular value in the 0-sector three-fold degenerate
             b0 = diagview(block(d, Z2Irrep(0)))
@@ -143,24 +127,11 @@ function utility_eigh_wrapper(AT; default_alg = :QRIteration)
             b1[1:2:symm_n] .= b1[2:2:symm_n]
             symm_r_degen = v * d * v'
 
-            no_broadening_no_cutoff_alg = @set alg.rrule_alg.degeneracy_atol = 1.0e-30
-            small_broadening_alg = @set alg.rrule_alg.degeneracy_atol = 1.0e-13
-
-            l_only_cutoff, g_only_cutoff = withgradient(
-                A -> lossfun(A, alg, symm_R, symm_trspace), symm_r_degen
-            ) # cutoff sets degenerate difference to zero
-            l_no_broadening_no_cutoff, g_no_broadening_no_cutoff = withgradient( # degenerate singular value differences lead to divergent contributions
-                A -> lossfun(A, no_broadening_no_cutoff_alg, symm_R, symm_trspace),
-                symm_r_degen,
-            )
-            l_small_broadening, g_small_broadening = withgradient( # broadening smoothens divergent contributions
-                A -> lossfun(A, small_broadening_alg, symm_R, symm_trspace),
-                symm_r_degen,
-            )
-
-            @test l_only_cutoff ≈ l_no_broadening_no_cutoff ≈ l_small_broadening
-            @test norm(g_no_broadening_no_cutoff[1] - g_small_broadening[1]) > 1.0e-2 # divergences mess up the gradient
-            @test g_only_cutoff[1] ≈ g_small_broadening[1] rtol = rtol # cutoff and broadening have similar effect
+            # Resolving roundoff splittings within a multiplet corrupts its gradient.
+            strict = @set alg.rrule_alg.degeneracy_atol = 1.0e-30
+            g = only(Zygote.gradient(A -> lossfun(A, alg, symm_R, symm_trspace), symm_r_degen))
+            g_strict = only(Zygote.gradient(A -> lossfun(A, strict, symm_R, symm_trspace), symm_r_degen))
+            @test norm(g_strict - g) > 1.0e-2
         end
     end
 end

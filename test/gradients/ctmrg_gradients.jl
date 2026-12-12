@@ -3,19 +3,12 @@ using PEPSKit, CUDA, AMDGPU
 @isdefined(TestSuite) || include("../testsuite/TestSuite.jl")
 using .TestSuite
 
-is_buildkite = get(ENV, "BUILDKITE", "false") == "true"
-
-if !is_buildkite
-    TestSuite.gradients_asymmetric(Vector)
-    TestSuite.gradients_asymmetric_276(Vector)
+"""Run the asymmetric solver comparisons and the independent accuracy regression."""
+function test_asymmetric_gradients(AT; minimal = false)
+    TestSuite.gradients_asymmetric(AT; minimal)
+    return TestSuite.gradients_asymmetric_276(AT)
 end
 
-if CUDA.functional()
-    TestSuite.gradients_asymmetric(CuArray; minimal = true)
-    TestSuite.gradients_asymmetric_276(CuArray)
-end
-
-if AMDGPU.functional()
-    TestSuite.gradients_asymmetric(ROCArray; minimal = true)
-    TestSuite.gradients_asymmetric_276(ROCArray)
-end
+get(ENV, "BUILDKITE", "false") == "true" || test_asymmetric_gradients(Vector)
+CUDA.functional() && test_asymmetric_gradients(CuArray; minimal = true)
+AMDGPU.functional() && test_asymmetric_gradients(ROCArray; minimal = true)

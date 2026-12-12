@@ -42,20 +42,5 @@ function compute_projector(enlarged_corners, alg::FullInfiniteProjector, allocat
 
     # SVD full-infinite environment
     fullinf = full_infinite_environment(halfinf_left, halfinf_right)
-    svd_alg = decomposition_algorithm(alg)
-    U, S, V, truncation_error = svd_trunc!(normalize(fullinf), svd_alg)
-
-    # get some decomposition info
-    truncation_error = truncation_error / norm(S) # normalize truncation error
-
-    # Check for degenerate singular values
-    Zygote.isderiving() && ignore_derivatives() do
-        if alg.verbosity > 0 && is_degenerate_spectrum(S)
-            svals = TensorKit.SectorDict(c => diag(b) for (c, b) in blocks(S))
-            @warn("degenerate singular values detected: ", svals)
-        end
-    end
-
-    P_left, P_right = contract_projectors(U, S, V, halfinf_left, halfinf_right, allocator)
-    return (P_left, P_right), (; U, S, V, truncation_error)
+    return _svd_projectors(fullinf, halfinf_left, halfinf_right, alg, allocator)
 end

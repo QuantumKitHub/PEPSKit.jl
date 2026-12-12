@@ -256,79 +256,6 @@ function _left_projector(co, nrows, ncols)
     end
 end
 
-# Custom roots
-# ------------
-
-# square root of a diagonal TensorMap, but with complex non-diagonal adjoint
-squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
-
-function ChainRulesCore.rrule(
-        ::typeof(squareroot), t::AbstractTensorMap{T, S, 1, 1}
-    ) where {T, S}
-    domain(t) == codomain(t) ||
-        error("Square root of a tensor only exists when domain == codomain.")
-    C = squareroot(t)
-    squareroot_pullback(ΔC) = NoTangent(), _squareroot_pullback(unthunk(ΔC), C, t)
-    return C, squareroot_pullback
-end
-function _squareroot_pullback(C::AbstractMatrix)
-    # Taking the diagonal only is okay, when dA is diagonal anyway: Fdata[i, i] = 1 / (2 * conj(C[i, i]))
-    Cd = diagview(C)
-    Cdt = transpose(Cd)
-    return @. 1 / conj(Cd + Cdt)
-end
-"""
-    _squareroot_pullback(Δ, c, t)
-
-Pullback of `c = squareroot(t)` for the cotangent `Δ`, projected onto the type of `t`.
-"""
-function _squareroot_pullback(Δ, c, t)
-    Δt = similar(Δ, promote_type(scalartype(Δ), scalartype(c)))
-    for (k, b) in blocks(c)
-        block(Δt, k) .= block(Δ, k) .* _squareroot_pullback(b)
-    end
-    return ProjectTo(t)(Δt)
-end
-
-# take fourth root of diagonal TensorMap, but with complex non-diagonal adjoint
-fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
-
-function ChainRulesCore.rrule(
-        ::typeof(fourthroot), t::AbstractTensorMap{T, S, 1, 1}
-    ) where {T, S}
-    domain(t) == codomain(t) ||
-        error("Square root of a tensor only exist when domain == codomain.")
-    C = fourthroot(t)
-    fourthroot_pullback(ΔC) = NoTangent(), _fourthroot_pullback(unthunk(ΔC), C, t)
-    return C, fourthroot_pullback
-end
-function _fourthroot_pullback(ΔC::AbstractMatrix, C::AbstractMatrix)
-    # Taking the diagonal only is okay, when dA is diagonal anyway: Fdata[i, i] = 1 / (4 * conj(C[i, i]^3))
-    # However, for Q-deformed CTMRG, we need the full version:
-    Cd = diagview(C) # column
-    Cdt = transpose(Cd) # row
-    F = @. ΔC / conj(Cd^3 + Cd * Cdt^2 + Cd^2 * Cdt + Cdt^3)
-    return F
-end
-"""
-    _fourthroot_pullback(Δ, c, t)
-
-Pullback of `c = fourthroot(t)` for the cotangent `Δ`, projected onto the type of `t`.
-"""
-function _fourthroot_pullback(Δ, c, t)
-    Δt = similar(Δ, promote_type(scalartype(Δ), scalartype(c)))
-    for (k, b) in blocks(c)
-        copyto!(block(Δt, k), _fourthroot_pullback(block(Δ, k), b))
-    end
-    return ProjectTo(t)(Δt)
-end
-
-"""
-    _inv_pullback(Δ, i)
-
-Pullback of `i = inv(t)` for the cotangent `Δ`.
-"""
-_inv_pullback(Δ, i) = -(i' * Δ * i')
 
 # Util
 # ----
@@ -339,6 +266,20 @@ end
 
 # Partial contractions
 # --------------------
+
+"""Rotate each site sandwich to the north-facing convention used by the sweep adjoints."""
+function _north_sandwiches(network, coordinates)
+    return map(coordinates) do (dir, r, c)
+        _rotate_north_localsandwich(network[r, c], dir)
+    end
+end
+
+"""Complete a corner enlargement from the cached product of the west edge and corner."""
+function _enlarge_northwest_corner(EC, E, O::PEPSSandwich, allocator)
+    return @tensor allocator = allocator Q[a s1 s2; b e1 e2] :=
+        EC[a w1 w2; c] * E[c n1 n2; b] *
+        ket(O)[d; n1 e1 s1 w1] * conj(bra(O)[d; n2 e2 s2 w2])
+end
 
 function contract_EPL(
         E::EdgeTensor{S, 3}, PL::LeftProjector{S, 3}, O::PEPSSandwich, allocator
@@ -549,15 +490,13 @@ function halfinfinite_characteristic_equation(n, C, E, u, s, v, Ufp, Vfp, iSfp, 
     end
 
     # enlarged corners as northwest corners of the rotated sandwiches
-    Or = map(coordinates) do co
-        dir, r, c = co
-        return _rotate_north_localsandwich(n[r, c], dir)
+    Or = _north_sandwiches(n, coordinates)
+    EiCi = map(coordinates) do co
+        return E[_left(co, nrows, ncols)...] * iCi[_above_left(co, nrows, ncols)...]
     end
     EC = map(coordinates) do co
-        l = _left(co, nrows, ncols)
-        al = _above_left(co, nrows, ncols)
         ab = _above(co, nrows, ncols)
-        return enlarge_northwest_corner(E[l...], iCi[al...], E[ab...], Or[co...], allocator)
+        return _enlarge_northwest_corner(EiCi[co...], E[ab...], Or[co...], allocator)
     end
 
     # projectors
@@ -577,10 +516,6 @@ function halfinfinite_characteristic_equation(n, C, E, u, s, v, Ufp, Vfp, iSfp, 
         return absorb_left(PLpart[co...], is[co′...])
     end
 
-    # absorb corner into right side of edge
-    EiCi = map(coordinates) do co
-        return E[_left(co, nrows, ncols)...] * iCi[_above_left(co, nrows, ncols)...]
-    end
     # pre-contract the top edge and its sandwich into the left projector
     EPL = map(coordinates) do co
         return contract_EPL(E[_above(co, nrows, ncols)...], PL[co...], Or[co...], allocator)

@@ -97,9 +97,9 @@ function ctmrg_iteration(network, env::C4vCTMRGEnv, alg::C4vCTMRG, allocator)
     projector_alg = alg.projector_alg
     enlarged_corner = c4v_enlarge(network, env, projector_alg, allocator)
     projector, info = c4v_projector!(enlarged_corner, projector_alg)
-    edge′ = c4v_renormalize_edge(network, env, projector, allocator)
-    corner′ = c4v_renormalize_corner(edge′, projector, info, projector_alg, allocator)
-    return C4vCTMRGEnv(corner′, edge′), info
+    # TODO: possible missing twists for fermions
+    raw_edge = renormalize_north_edge(env.edges[NORTH], projector, projector', network[1, 1], allocator)
+    return _c4v_renormalize(raw_edge, projector, info, projector_alg, allocator), info
 end
 
 """Report unsupported projector algorithms when enlarging a C₄ᵥ corner."""
@@ -108,7 +108,8 @@ function c4v_enlarge(network, env, alg::ProjectorAlgorithm, allocator)
 end
 
 """
-Renormalize the single C₄ᵥ edge tensor.
+Project the compressed north edge onto its Hermitian part and normalize it.
+The input `raw_edge` is the result of the contraction
 ```
         |~~~|-←-E-←-|~~~|
     -←--| P'|   |   | P |--←-
@@ -116,15 +117,15 @@ Renormalize the single C₄ᵥ edge tensor.
                 |
 ```
 """
-function c4v_renormalize_edge(network, env::C4vCTMRGEnv, projector, allocator)
-    # TODO: possible missing twists for fermions
-    new_edge = renormalize_north_edge(env.edges[1], projector, projector', network[1, 1], allocator)
-    # additional Hermitian projection step for numerical stability
-    return normalize(_project_hermitian(new_edge))
+c4v_renormalize_edge(raw_edge) = normalize(_project_hermitian(raw_edge))
+
+"""Build the C₄ᵥ environment from the retained corner spectrum and the compressed north edge."""
+function _c4v_eigh_environment(D, raw_edge)
+    return C4vCTMRGEnv(normalize(D), c4v_renormalize_edge(raw_edge))
 end
 
 """
-Renormalize the single C₄ᵥ corner tensor.
+Build the new C₄ᵥ environment using the compressed north edge and the corner tensor.
 ```
     C-←-E-←-|~~~|
     |   |   | P |-←-
@@ -153,18 +154,19 @@ to rewrite the renormalized corner as
 which reuses the renormalized edge `E′` (`new_edge`).
 (Credit: https://github.com/qiyang-ustc/QRCTM/blob/dd160116c3d7b02076691ceaf0a9833511ae532d/heisenberg.py#L80)
 """
-function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vEighProjector, allocator)
-    return normalize(info.D)
+function _c4v_renormalize(raw_edge, projector, info, ::C4vEighProjector, allocator)
+    return _c4v_eigh_environment(info.D, raw_edge)
 end
-function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vQRProjector, allocator)
+function _c4v_renormalize(raw_edge, projector, info, ::C4vQRProjector, allocator)
     # TODO: possible missing twists for fermions
     # contract updated edge and R
+    new_edge = c4v_renormalize_edge(raw_edge)
     edge′ = physical_flip(new_edge)
     ER = edge′ * twistdual(info.R, 1)
     # contract (edge′, R) with projector
     new_corner = contract_edges(ER, projector, allocator)
     new_corner = project_hermitian(new_corner)
-    return normalize(new_corner)
+    return C4vCTMRGEnv(normalize(new_corner), new_edge)
 end
 
 """Contract two C4v CTMRG edge tensors into a corner tensor."""
@@ -250,6 +252,14 @@ Pullback of `_project_hermitian`. The map is self-adjoint for abelian sectors, b
 function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     # (Δ + _dag(_physical_flip_pullback(Δ))) / 2, with the sum and scaling done by the permutation in `_dag!`
     return _dag!(scale(Δ, one(T) / 2), _physical_flip_pullback(Δ), one(T) / 2, One())
+end
+
+function ChainRulesCore.rrule(::typeof(_project_hermitian), E::CTMRGEdgeTensor)
+    function back(Δ)
+        dE = unthunk(Δ)
+        return NoTangent(), dE isa AbstractZero ? dE : ProjectTo(E)(_project_hermitian_pullback(dE))
+    end
+    return _project_hermitian(E), back
 end
 
 #

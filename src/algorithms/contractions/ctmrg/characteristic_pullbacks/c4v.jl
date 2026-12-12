@@ -37,11 +37,10 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
     # F1 = C´/λC − Ch and F3 = Y/λC − u,  λC = ⟨Ch, C´⟩,  Y = UL' W iC
     ΔλC = -(dot(C´, ΔF1) + dot(Y, ΔF3)) / conj(λC)^2
     ΔC´ = add(Ch, ΔF1, inv(conj(λC)), ΔλC) # ΔF1 / conj(λC) + ΔλC Ch
-    ΔY = ΔF3 / conj(λC)
 
     # C´ = project_hermitian(U' W)
     ΔC´raw = project_hermitian(ΔC´)
-    ΔW = U * ΔC´raw + UL * (ΔY * iCd)
+    ΔW = mul!(U * ΔC´raw, UL, ΔF3 * iCd, inv(conj(λC)), true)
 
     # F2 = E´/λE − Eh,  λE = ⟨Eh, E´⟩
     ΔλE = -dot(E´, ΔF2) / conj(λE)^2
@@ -51,20 +50,23 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
     ΔE´raw = _project_hermitian_pullback(ΔE´)
 
     # EnVd enters E´raw and W = contract_EwCEnVd(Ep, Ch, EnVd), contracted with EpC = Ep Ch
-    @tensor allocator = allocator ΔEnVd[n wa wb sa sb; e] :=
+    cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
+    T = promote_type(scalartype(EnVd), scalartype(ΔW), scalartype(ΔE´raw))
+    ΔEnVd = _temp!(temps, EnVd, allocator, T)
+    @tensor allocator = allocator ΔEnVd[n wa wb sa sb; e] =
         U[n wa wb; x] * ΔE´raw[x sa sb; e] + conj(EpC[w wa wb; n]) * ΔW[w sa sb; e]
 
     # EnVd = contract_EnVd(Eh, U, O), the network of contract_EPL
-    if state
-        _, _, ΔO = _epl_pullback(ΔEnVd, Eh, U, O, allocator, Val(true), Val((false, false)))
-        return _state_cotangent(fill(ΔO, 1, 1), fill(O, 1, 1))
-    end
-    ΔEh_EnVd, ΔU_EnVd, _ = _epl_pullback(ΔEnVd, Eh, U, O, allocator)
+    ΔEh_EnVd, ΔU, ΔO = _site_pullback(
+        Val(:edge), ΔEnVd, Eh, U, O, allocator, Val(state), Val((!state, !state))
+    )
+    _release!(allocator, cp, temps)
+    state && return _state_cotangent(fill(ΔO, 1, 1), fill(O, 1, 1))
 
     # the other paths to Ch, Eh and U: through λC, λE, C´, E´raw and W
     ΔCh = add(C´, ΔF1, -1, conj(ΔλC)) # conj(ΔλC) C´ - ΔF1
     ΔEh = add(E´, ΔF2, -1, conj(ΔλE)) # conj(ΔλE) E´ - ΔF2
-    ΔU = W * ΔC´raw'
+    mul!(ΔU, W, ΔC´raw', true, true)
     @tensor allocator = allocator begin
         ΔU[n wa wb; x] += EnVd[n wa wb sa sb; e] * conj(ΔE´raw[x sa sb; e])
         ΔEpC[w wa wb; n] := ΔW[w sa sb; e] * conj(EnVd[n wa wb sa sb; e])
@@ -73,7 +75,6 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
     ΔEp = ΔEpC * Ch'
     ΔEh = add!(ΔEh, _physical_flip_pullback(ΔEp))
     ΔEh = add!(ΔEh, ΔEh_EnVd)
-    ΔU = add!(ΔU, ΔU_EnVd)
 
     # input projections: C → project_hermitian(C), E → _project_hermitian(E), U = Ufp + UL u
     ΔC = project_hermitian(ΔCh)

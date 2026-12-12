@@ -14,6 +14,7 @@ dual, and on the legs `always` regardless of duality. Returns `B` itself when no
 otherwise a temporary from `allocator` recorded in `temps`.
 """
 function _twist_for_adjoint!(temps, B, allocator; contracted = (), open = (), always = ())
+    BraidingStyle(sectortype(B)) isa Bosonic && return B
     inds = vcat(
         filter(i -> !isdual(space(B, i)), collect(contracted)),
         filter(i -> isdual(space(B, i)), collect(open)),
@@ -42,6 +43,7 @@ function _temp!(temps, X, allocator, TX = scalartype(X))
     push!(temps, t)
     return t
 end
+
 """
     _temp_contract!(temps, T, A, pA, conjA, B, pB, conjB, pAB, allocator) -> t
 
@@ -102,174 +104,102 @@ end
 # the legs 2 (ket) and 3 (bra) of a cotangent whose ket and bra leg `k`, respectively, is not dual
 _sandwich_nondual_legs(A, Ā, k) = filter(i -> !isdual(space(i == 2 ? A : Ā, k)), [2, 3])
 
-"""
-    _absorb_left_pullback(Δ, A, X, allocator) -> (ΔA, ΔX)
-
-Pullback of `Y = absorb_left(A, X)` for the cotangent `Δ` of `Y`.
-"""
-function _absorb_left_pullback(Δ, A, X, allocator)
-    ΔA = absorb_left(Δ, X')
+"""Pull back `absorb_left(A, X)` and accumulate the weight cotangent when `ΔX` is supplied."""
+function _absorb_left_pullback!(ΔX, Δ, A, X, allocator)
+    Xd = X'
+    @tensor allocator = allocator ΔA[a b c; x] := Xd[a; a′] * Δ[a′ b c; x]
+    isnothing(ΔX) && return ΔA
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     At = _twist_for_adjoint!(temps, A, allocator; contracted = (1,), open = 2:numind(A))
-    @tensor allocator = allocator ΔX[a; a′] := Δ[a b c; x] * conj(At[a′ b c; x])
+    @tensor allocator = allocator ΔX[a; a′] += Δ[a b c; x] * conj(At[a′ b c; x])
     _release!(allocator, cp, temps)
-    return ΔA, ΔX
+    return ΔA
 end
-"""
-    _absorb_right_pullback(Δ, A, X, allocator) -> (ΔA, ΔX)
-
-Pullback of `Y = absorb_right(A, X)`, for a `(1, N)` map `A`, for the cotangent `Δ` of `Y`.
-"""
-function _absorb_right_pullback(Δ, A, X, allocator)
-    ΔA = absorb_right(Δ, X')
+"""Pull back `absorb_right(A, X)` for a right projector and accumulate the weight cotangent when `ΔX` is supplied."""
+function _absorb_right_pullback!(ΔX, Δ, A, X, allocator)
+    Xd = X'
+    @tensor allocator = allocator ΔA[x; a b c] := Δ[x; a′ b c] * Xd[a′; a]
+    isnothing(ΔX) && return ΔA
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     At = _twist_for_adjoint!(temps, A, allocator; contracted = (2,), open = (1, 3:numind(A)...))
-    @tensor allocator = allocator ΔX[a′; a] := conj(At[x; a′ b c]) * Δ[x; a b c]
+    @tensor allocator = allocator ΔX[a′; a] += conj(At[x; a′ b c]) * Δ[x; a b c]
     _release!(allocator, cp, temps)
-    return ΔA, ΔX
+    return ΔA
 end
 
 """
-    _epl_pullback(ΔEPL, E, PL, O, allocator, Val(state) = Val(false), Val(env) = Val((true, true)))
-        -> (ΔE, ΔPL, ΔO)
-
-Pullback of `EPL = contract_EPL(E, PL, O)` for the cotangent `ΔEPL`. The flags `env` select which
-of `ΔE` and `ΔPL` are formed, and `state` whether the cotangent `ΔO = (Δket, Δbra)` of the
-sandwich is formed; the others are `nothing`.
+Pull a site contraction back to its two boundary factors and its ket/bra pair, as selected by `env` and `state`.
+The boundary factors are `(E, PL)` for `:edge` and `(E1 * C, E2)` for `:corner`.
+For both geometries, `ΔLR[i la lb; ra rb j]` groups the legs of the left and right boundary factors.
 """
-function _epl_pullback(
-        ΔEPL, E, PL, O::PEPSSandwich, allocator,
-        ::Val{state} = Val(false), ::Val{env} = Val((true, true))
-    ) where {state, env}
-    # the twisted copies, Δ_ket and Δ_sandwich are temporaries from the allocator, freed when this
-    # call returns
+function _site_pullback(
+        ::Val{geometry}, Δ, L, R, O::PEPSSandwich, allocator,
+        ::Val{state}, ::Val{env}
+    ) where {geometry, state, env}
+    corner = geometry === :corner
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
-    A0, Ā0 = ket(O), bra(O)
-    A = _twist_for_adjoint!(temps, A0, allocator; open = (4, 5), always = (1,))
-    Ā = _twist_for_adjoint!(temps, Ā0, allocator; open = (4, 5))
-    Tel = promote_type(scalartype(ΔEPL), scalartype(A))
-    Δ_ket = _temp_contract!(
-        temps, Tel, ΔEPL, ((1, 3, 5, 6), (2, 4)), false, A, ((5, 4), (1, 2, 3)), true,
-        ((1, 2, 3, 4), (5, 6, 7)), allocator
-    )
-    @tensor allocator = allocator Δ_ket[n Wb Sb e; d Na Ea] =
-        ΔEPL[n Wa Wb Sa Sb; e] * conj(A[d; Na Ea Sa Wa])
-    ΔE = ΔPL = nothing
-    if any(env)
-        Δ_sandwich = _temp_contract!(
-            temps, Tel, Δ_ket, ((1, 4, 6, 7), (5, 2, 3)), false, Ā, ((1, 5, 4), (2, 3)), false,
-            ((1, 3, 5), (4, 6, 2)), allocator
-        )
-        @tensor allocator = allocator Δ_sandwich[n Na Nb; Ea Eb e] =
-            Δ_ket[n Wb Sb e; d Na Ea] * Ā[d; Nb Eb Sb Wb]
-    end
-    if env[1]
-        PLt = _twist_for_adjoint!(
-            temps, PL, allocator; contracted = (1,), open = (4,), always = (3,)
-        )
-        @tensor allocator = allocator ΔE[n Na Nb; m] :=
-            Δ_sandwich[n Na Nb; Ea Eb e] * conj(PLt[m Ea Eb; e])
-        twist!(ΔE, _sandwich_nondual_legs(A0, Ā0, 2))
-    end
-    if env[2]
-        Et = _twist_for_adjoint!(temps, E, allocator; contracted = (4,), open = (1,), always = (3,))
-        @tensor allocator = allocator ΔPL[m Ea Eb; e] :=
-            Δ_sandwich[n Na Nb; Ea Eb e] * conj(Et[n Na Nb; m])
-        twist!(ΔPL, _sandwich_nondual_legs(A0, Ā0, 3))
-    end
-    if !state
+    try
+        A0, Ā0 = ket(O), bra(O)
+        open = corner ? (3, 4) : (4, 5)
+        A = _twist_for_adjoint!(temps, A0, allocator; open, always = (1,))
+        Ā = _twist_for_adjoint!(temps, Ā0, allocator; open)
+        T = promote_type(scalartype(Δ), scalartype(A))
+        # Store the ket contraction in its natural order so the bra can reuse it.
+        pΔ = corner ? ((1, 3, 4, 6), (2, 5)) : ((1, 3, 5, 6), (2, 4))
+        pA = corner ? ((4, 3), (1, 2, 5)) : ((5, 4), (1, 2, 3))
+        K = _temp_contract!(temps, T, Δ, pΔ, false, A, pA, true, ((1, 2, 3, 4), (5, 6, 7)), allocator)
+        if corner
+            @tensor allocator = allocator K[i Sb j Eb; d Na Wa] = Δ[i Sa Sb; j Ea Eb] * conj(A[d; Na Ea Sa Wa])
+        else
+            @tensor allocator = allocator K[i Wb Sb j; d Na Ea] = Δ[i Wa Wb Sa Sb; j] * conj(A[d; Na Ea Sa Wa])
+        end
+        if any(env)
+            ΔLR = _temp_contract!(
+                temps, T, L, ((1, 2, 3), (4,)), false, R, ((1,), (2, 3, 4)), false,
+                ((1, 2, 3), (4, 5, 6)), allocator
+            )
+            if corner
+                @tensor allocator = allocator ΔLR[i Wa Wb; Na Nb j] = K[i Sb j Eb; d Na Wa] * Ā[d; Nb Eb Sb Wb]
+            else
+                @tensor allocator = allocator ΔLR[i Na Nb; Ea Eb j] = K[i Wb Sb j; d Na Ea] * Ā[d; Nb Eb Sb Wb]
+            end
+        end
+        ΔL = ΔR = nothing
+        if env[1]
+            Rt = _twist_for_adjoint!(temps, R, allocator; contracted = (1,), open = (4,), always = (3,))
+            @tensor allocator = allocator ΔL[i la lb; m] := ΔLR[i la lb; ra rb j] * conj(Rt[m ra rb; j])
+            twist!(ΔL, _sandwich_nondual_legs(A0, Ā0, corner ? 5 : 2))
+        end
+        if env[2]
+            Lt = _twist_for_adjoint!(temps, L, allocator; contracted = (4,), open = (1,), always = (3,))
+            @tensor allocator = allocator ΔR[m ra rb; j] := conj(Lt[i la lb; m]) * ΔLR[i la lb; ra rb j]
+            twist!(ΔR, _sandwich_nondual_legs(A0, Ā0, corner ? 2 : 3))
+        end
+        state || return ΔL, ΔR, nothing
+        Āk = _twist_for_adjoint!(temps, Ā0, allocator; contracted = (1,), open)
+        Lk = _twist_for_adjoint!(temps, L, allocator; contracted = (2,), open = (1,), always = (3,))
+        Rk = _twist_for_adjoint!(temps, R, allocator; contracted = (2,), open = (4,), always = (3,))
+        Lb = _twist_for_adjoint!(temps, L, allocator; contracted = (3,), open = (1,))
+        Rb = _twist_for_adjoint!(temps, R, allocator; contracted = (3,), open = (4,))
+        if corner
+            @tensor allocator = allocator begin
+                ΔA[d; Na Ea Sa Wa] := (Δ[i Sa Sb; j Ea Eb] * Āk[d; Nb Eb Sb Wb]) *
+                    (conj(Lk[i Wa Wb; m]) * conj(Rk[m Na Nb; j]))
+                ΔĀ[d; Nb Eb Sb Wb] := conj(K[i Sb j Eb; d Na Wa]) * (Lb[i Wa Wb; m] * Rb[m Na Nb; j])
+            end
+        else
+            @tensor allocator = allocator begin
+                ΔA[d; Na Ea Sa Wa] := (Δ[i Wa Wb Sa Sb; j] * Āk[d; Nb Eb Sb Wb]) *
+                    (conj(Lk[i Na Nb; m]) * conj(Rk[m Ea Eb; j]))
+                ΔĀ[d; Nb Eb Sb Wb] := conj(K[i Wb Sb j; d Na Ea]) * (Lb[i Na Nb; m] * Rb[m Ea Eb; j])
+            end
+        end
+        # K already carries the ket's twist of the physical leg.
+        isdual(space(A0, 1)) && twist!(ΔĀ, (1,))
+        return ΔL, ΔR, (ΔA, ΔĀ)
+    finally
         _release!(allocator, cp, temps)
-        return ΔE, ΔPL, nothing
     end
-    Āk = _twist_for_adjoint!(temps, Ā0, allocator; contracted = (1,), open = (4, 5))
-    Ek = _twist_for_adjoint!(temps, E, allocator; contracted = (2,), open = (1,), always = (3,))
-    PLk = _twist_for_adjoint!(temps, PL, allocator; contracted = (2,), open = (4,), always = (3,))
-    Eb = _twist_for_adjoint!(temps, E, allocator; contracted = (3,), open = (1,))
-    PLb = _twist_for_adjoint!(temps, PL, allocator; contracted = (3,), open = (4,))
-    @tensor allocator = allocator begin
-        ΔA[d; Na Ea Sa Wa] := (ΔEPL[n Wa Wb Sa Sb; e] * Āk[d; Nb Eb Sb Wb]) *
-            (conj(Ek[n Na Nb; m]) * conj(PLk[m Ea Eb; e]))
-        ΔĀ[d; Nb Eb Sb Wb] := conj(Δ_ket[n Wb Sb e; d Na Ea]) * (Eb[n Na Nb; m] * PLb[m Ea Eb; e])
-    end
-    _release!(allocator, cp, temps)
-    # Δ_ket carries the ket's twist of d
-    if isdual(space(A0, 1))
-        twist!(ΔĀ, (1,))
-    end
-    return ΔE, ΔPL, (ΔA, ΔĀ)
-end
-
-"""
-    _ec_pullback(ΔEC, E1C, E2, O, allocator, Val(state) = Val(false), Val(env) = Val((true, true)))
-        -> (ΔE1C, ΔE2, ΔO)
-
-Pullback of `EC = enlarge_northwest_corner(E1, C, E2, O)` with respect to `E1C = E1 * C`, `E2` and
-the sandwich `O`, for the cotangent `ΔEC`. The flags `env` and `state` select the cotangents that
-are formed, as in `_epl_pullback`.
-"""
-function _ec_pullback(
-        ΔEC, E1C, E2, O::PEPSSandwich, allocator,
-        ::Val{state} = Val(false), ::Val{env} = Val((true, true))
-    ) where {state, env}
-    # the twisted copies, Δ_ket and Δ_sandwich are temporaries from the allocator, freed when this
-    # call returns
-    cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
-    A0, Ā0 = ket(O), bra(O)
-    A = _twist_for_adjoint!(temps, A0, allocator; open = (3, 4), always = (1,))
-    Ā = _twist_for_adjoint!(temps, Ā0, allocator; open = (3, 4))
-    Tel = promote_type(scalartype(ΔEC), scalartype(A))
-    Δ_ket = _temp_contract!(
-        temps, Tel, ΔEC, ((1, 3, 4, 6), (2, 5)), false, A, ((4, 3), (1, 2, 5)), true,
-        ((1, 3, 2, 4), (5, 6, 7)), allocator
-    )
-    @tensor allocator = allocator Δ_ket[χS χE DSb DEb; d DNt DWt] =
-        ΔEC[χS DSt DSb; χE DEt DEb] * conj(A[d; DNt DEt DSt DWt])
-    ΔE1C = ΔE2 = nothing
-    if any(env)
-        Δ_sandwich = _temp_contract!(
-            temps, Tel, Δ_ket, ((1, 2, 6, 7), (5, 4, 3)), false, Ā, ((1, 3, 4), (2, 5)), false,
-            ((1, 2, 4, 3), (6, 5)), allocator
-        )
-        @tensor allocator = allocator Δ_sandwich[χS χE DWt DNt; DWb DNb] =
-            Δ_ket[χS χE DSb DEb; d DNt DWt] * Ā[d; DNb DEb DSb DWb]
-    end
-    if env[1]
-        E2t = _twist_for_adjoint!(
-            temps, E2, allocator; contracted = (1,), open = (4,), always = (3,)
-        )
-        @tensor allocator = allocator ΔE1C[χS DWt DWb; χ2] :=
-            Δ_sandwich[χS χE DWt DNt; DWb DNb] * conj(E2t[χ2 DNt DNb; χE])
-        twist!(ΔE1C, _sandwich_nondual_legs(A0, Ā0, 5))
-    end
-    if env[2]
-        E1Ct = _twist_for_adjoint!(
-            temps, E1C, allocator; contracted = (4,), open = (1,), always = (3,)
-        )
-        @tensor allocator = allocator ΔE2[χ2 DNt DNb; χE] :=
-            conj(E1Ct[χS DWt DWb; χ2]) * Δ_sandwich[χS χE DWt DNt; DWb DNb]
-        twist!(ΔE2, _sandwich_nondual_legs(A0, Ā0, 2))
-    end
-    if !state
-        _release!(allocator, cp, temps)
-        return ΔE1C, ΔE2, nothing
-    end
-    Āk = _twist_for_adjoint!(temps, Ā0, allocator; contracted = (1,), open = (3, 4))
-    E1Ck = _twist_for_adjoint!(temps, E1C, allocator; contracted = (2,), open = (1,), always = (3,))
-    E2k = _twist_for_adjoint!(temps, E2, allocator; contracted = (2,), open = (4,), always = (3,))
-    E1Cb = _twist_for_adjoint!(temps, E1C, allocator; contracted = (3,), open = (1,))
-    E2b = _twist_for_adjoint!(temps, E2, allocator; contracted = (3,), open = (4,))
-    @tensor allocator = allocator begin
-        ΔA[d; DNt DEt DSt DWt] := (ΔEC[χS DSt DSb; χE DEt DEb] * Āk[d; DNb DEb DSb DWb]) *
-            (conj(E1Ck[χS DWt DWb; χ2]) * conj(E2k[χ2 DNt DNb; χE]))
-        ΔĀ[d; DNb DEb DSb DWb] := conj(Δ_ket[χS χE DSb DEb; d DNt DWt]) *
-            (E1Cb[χS DWt DWb; χ2] * E2b[χ2 DNt DNb; χE])
-    end
-    _release!(allocator, cp, temps)
-    # Δ_ket carries the ket's twist of d
-    if isdual(space(A0, 1))
-        twist!(ΔĀ, (1,))
-    end
-    return ΔE1C, ΔE2, (ΔA, ΔĀ)
 end
 
 """

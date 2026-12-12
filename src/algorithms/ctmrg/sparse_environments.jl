@@ -102,7 +102,7 @@ end
 function contract_projectors(U, S, V, Q::EnlargedCorner, Q_next::EnlargedCorner, allocator)
     Ar = _rotate_north_localsandwich(Q.A, _prev(Q.dir, 4))
     Ar_next = _rotate_north_localsandwich(Q_next.A, Q_next.dir)
-    isqS = sdiag_pow(S, -0.5)
+    isqS = inv_squareroot(S)
     P_left = left_projector(Q_next.E_1, Q_next.C, Q_next.E_2, V, isqS, Ar_next, allocator)
     P_right = right_projector(Q.E_1, Q.C, Q.E_2, U, isqS, Ar, allocator)
     return P_left, P_right
@@ -192,7 +192,7 @@ function contract_projectors(U, S, V, env::HalfInfiniteEnv, allocator)
 end
 
 function contract_projectors(U, S, V, henv::HalfInfiniteEnv, henv_next::HalfInfiniteEnv, allocator)
-    isqS = sdiag_pow(S, -0.5)
+    isqS = inv_squareroot(S)
     P_left = left_projector(
         henv_next.E_1, henv_next.C_1, henv_next.E_2, henv_next.E_3, henv_next.C_2, henv_next.E_4,
         V, isqS,

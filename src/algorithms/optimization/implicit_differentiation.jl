@@ -91,6 +91,11 @@ The supported keywords are:
     - `:GeomSum` : Geometric sum approximation of the Neumann series of the inverse Jacobian, see [`PEPSKit.GeomSum`](@ref) for details
     - `:ManualIter` : Manual fixed-point iteration, see [`PEPSKit.ManualIter`](@ref) for details
 
+For a gauge-invariant observable, the differentiation sweep transports the retained frames and allows a full matrix variation of the compressed corner or singular block.
+For C4v eigenprojectors and simultaneous half-infinite SVD projectors with `TruncPullback`, Krylov solvers determine the complementary frame response jointly with the environment adjoint.
+The selected space must remain separated from the discarded spectrum even when it contains degenerate modes.
+The gradient assumes convergence of the gauge-aligned tensors.
+Near a degeneracy the spectra can converge earlier, in which case increasing `miniter` in the boundary algorithm can improve accuracy.
 See also [`fixedpoint_gradient`](@ref) for details on the underlying procedure.
 """
 struct FixedPointGradient{A} <: GradientAlgorithm{A}
@@ -209,6 +214,21 @@ function _set_fixed_truncation(alg::CTMRGAlgorithm)
     return alg_fixed
 end
 
+"""Fix the boundary spaces and select the retained-subspace pullback for a differentiation sweep."""
+function _fp_algorithm(alg::CTMRGAlgorithm)
+    fixed = _set_fixed_truncation(alg)
+    p = fixed.projector_alg
+    p isa Union{C4vEighProjector, HalfInfiniteProjector, FullInfiniteProjector} || return fixed
+    return @set fixed.projector_alg.decomposition_alg.rrule_alg = RetainedSubspace(p.decomposition_alg.rrule_alg)
+end
+
+"""Allow full Hermitian corner variations in the eigenprojector fixed-point solve."""
+_fp_environment(env, projector) = env
+function _fp_environment(env::C4vCTMRGEnv, ::C4vEighProjector)
+    corners = map(c -> _dense_core(env.edges[NORTH], c), env.corners)
+    return C4vCTMRGEnv(corners, env.edges)
+end
+
 # compute the CTMRG gradient through fixed-point differentiation
 function _rrule(
         gradmode::FixedPointGradient,
@@ -221,33 +241,29 @@ function _rrule(
     )
     _check_algorithm_combination(alg, gradmode)
 
-    env, = leading_boundary(envinit, state, alg; allocator)
+    env_converged, info = leading_boundary(envinit, state, alg; allocator)
+    env = _fp_environment(env_converged, alg.projector_alg)
+    alg_fixed = _fp_algorithm(alg)
+    prepare_frames = gradmode.solver_alg isa KrylovKit.KrylovAlgorithm ? _augmented_frames : _standalone_frames
+    env_conv, sweep_back, frame, alignment = _fp_sweep(config, state, env, alg_fixed, allocator; prepare_frames)
 
-    # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
-    alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
-    alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    signs, = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
-    # `p` for state, `x` for environment
-    function gauge_fixed_iteration(p, x)
-        # fix global phases relative to the fixed point inside the iteration
-        return fix_global_phases(
-            fix_relative_phases(ctmrg_iteration(InfiniteSquareNetwork(p), x, alg_fixed, allocator)[1], signs, allocator),
-            env
-        )
+    # Only the gauge search needs unit edges. In the aligned sweep the norm cancels
+    # between the tensor and its reference overlap, so use the raw output for both.
+    gauge_env = typeof(env_conv)(env_conv.corners, normalize.(env_conv.edges))
+    signs = compute_relative_phases(gauge_env, env, _scrambling_env_gauge(alg), allocator)
+    align_back, project_source = alignment(env_conv, env, signs, allocator)
+    function ∂f(y, which)
+        isnothing(frame) && return sweep_back(align_back(y), which)
+        return sweep_back(align_back(y[1]), which, y[2])
     end
-    # prepare its pullback
-    _, pullback = rrule_via_ad(config, gauge_fixed_iteration, state, env)
-    ∂f(y)::Tuple{Any, typeof(state), typeof(env)} = pullback(y)
-
-    # TODO: try partial-argument VJPs after Enzyme support is added.
-    # fₚ = Base.Fix1(gauge_fixed_iteration, state) # fix state `p`
-    # fₓ = Base.Fix2(gauge_fixed_iteration, env)   # fix environment `x`
 
     function leading_boundary_fixed_pullback((Δenv′, Δinfo))
         Δenv = unthunk(Δenv′)
+        Δenv isa AbstractZero && return NoTangent(), ZeroTangent(), Δenv, NoTangent()
         # evaluate the fixed-point gradient
-        ∂E∂env = fixedpoint_gradient(Δenv, ∂f, Δenv, gradmode.solver_alg)
+        b = project_source(Δenv)
+        source = isnothing(frame) ? b : (b, frame)
+        ∂E∂env = _fp_gradient(source, ∂f, gradmode.solver_alg)
         return NoTangent(), ZeroTangent(), ∂E∂env, NoTangent()
     end
 
@@ -305,7 +321,7 @@ function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::ManualIter)
     _, dx, dy = ∂f(y)
     ϵ = 1.0
     for i in 1:(alg.maxiter)
-        y′ = ∂E∂x + dy
+        y′ = VI.add(∂E∂x, dy)
         _, dxnew, dy = ∂f(y′)
         ϵnew = norm(dxnew - dx)
         Δϵ = ϵ - ϵnew
@@ -323,22 +339,24 @@ function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::ManualIter)
     return dx
 end
 
-function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::KrylovKit.LinearSolver)
-    ∂f∂p(x) = ∂f(x)[2]
-    ∂f∂x(x) = ∂f(x)[3]
-    y, info = reallinsolve(∂f∂x, ∂E∂x, y₀, alg, 1, -1)
+function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::KrylovKit.KrylovAlgorithm)
+    y = _solve_fixedpoint(x -> ∂f(x)[3], ∂E∂x, y₀, alg)
+    return ∂f(y)[2]
+end
+
+"""Solve the adjoint fixed-point equation directly or through its augmented eigenvalue problem."""
+function _solve_fixedpoint(f, b, y₀, alg::KrylovKit.LinearSolver)
+    y, info = reallinsolve(f, b, y₀, alg, 1, -1)
     if alg.verbosity > 0 && info.converged != 1
         @warn("gradient fixed-point iteration reached maximal number of iterations:", info)
     end
-    return ∂f∂p(y)
+    return y
 end
 
-function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::KrylovKit.KrylovAlgorithm)
-    ∂f∂p(x) = ∂f(x)[2]
-    ∂f∂x(x) = ∂f(x)[3]
+function _solve_fixedpoint(f, b, y₀, alg::KrylovKit.KrylovAlgorithm)
     function augmented_map(Y)
         local y, s = Y
-        return (VI.add!!(∂f∂x(y), ∂E∂x, s), s)
+        return (VI.add!!(f(y), b, s), s)
     end
     Y₀ = (y₀, one(scalartype(y₀)))
     _, Ys, info = realeigsolve(augmented_map, Y₀, 1, :LM, alg)
@@ -350,11 +368,11 @@ function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::KrylovKit.KrylovAlgorith
         @warn "Fixed-point gradient computation using Arnoldi failed:\n\tauxiliary component should be finite but was $(s)\n\tpossibly the Jacobian does not have a unique eigenvalue 1"
         @info "Falling back to linear solver for fixed-point gradient computation."
         backup_ls_alg = GMRES(; tol = alg.tol, maxiter = alg.maxiter, verbosity = alg.verbosity)
-        return fixedpoint_gradient(∂E∂x, ∂f, y₀, backup_ls_alg)
+        return _solve_fixedpoint(f, b, y₀, backup_ls_alg)
     else
         y = VI.scale!!(y, inv(s))
     end
-    return ∂f∂p(y)
+    return y
 end
 
 #
@@ -571,45 +589,25 @@ end
 
 ## CTMRG gradient through implicit differentiation
 
-# removing inverse roots of singular values from corners and edges
-# i.e. what we actually do to get the modified corners and edges
-function remove_inverse_roots(
-        C::CornerTensors, E::EdgeTensors, S::CornerTensors
-    )
-    sqS = sdiag_pow.(S, 0.5)
-    coordinates = eachcoordinate(C)
-    nrows, ncols = size(C)[2:3]
-    C′ = map(coordinates) do co
-        co′ = _prev_coordinate(co, nrows, ncols)
-        return sqS[co′...] * C[co...] * sqS[co...]
-    end
-    E′ = map(coordinates) do co
-        co′ = _edge_sinv_indices(co, nrows, ncols)
-        return absorb_left_right(
-            E[co...], sqS[co′...], sqS[co...]
-        )
-    end
-    return normalize.(C′), normalize.(E′)
-end
+"""Remove the inverse-root weights from normalized corners and edges."""
+remove_inverse_roots(C::CornerTensors, E::EdgeTensors, S::CornerTensors) =
+    _absorb_roots(C, E, sdiag_pow.(S, 0.5))
 
-# absorbing inverse roots of singular values into modified corners and edges to obtain
-# regular corners and edges
-# i.e. the thing we pretend we did right before the cost function evaluation
-function absorb_inverse_roots(
-        C::CornerTensors, E::EdgeTensors, S::CornerTensors
-    )
-    # absorb inverse roots
-    is = map(inv, S)
-    isqS = map(squareroot, is) # do this instead of sdiag_pow(S, -0.5) since dS may be non-diagonal
+"""Restore the corner and edge weights from the characteristic-equation variables."""
+absorb_inverse_roots(C::CornerTensors, E::EdgeTensors, S::CornerTensors) =
+    _absorb_roots(C, E, map(s -> inv_squareroot(s; tol = 0), S))
+
+"""Absorb the root on each end of every corner and edge and normalize the results."""
+function _absorb_roots(C, E, roots)
     coordinates = eachcoordinate(C)
     nrows, ncols = size(C)[2:3]
     C′ = map(coordinates) do co
         co′ = _prev_coordinate(co, nrows, ncols)
-        return isqS[co′...] * C[co...] * isqS[co...]
+        return roots[co′...] * C[co...] * roots[co...]
     end
     E′ = map(coordinates) do co
         co′ = _edge_sinv_indices(co, nrows, ncols)
-        return absorb_left_right(E[co...], isqS[co′...], isqS[co...])
+        return absorb_left_right(E[co...], roots[co′...], roots[co...])
     end
     return normalize.(C′), normalize.(E′)
 end
@@ -622,13 +620,9 @@ normalized corners and edges to those of `(C, E, S)`. Entries the cost function 
 count as zero.
 """
 function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
-    is = map(inv, S)
-    isqS = map(squareroot, is)
+    isqS = map(s -> inv_squareroot(s; tol = 0), S)
     ΔisqS = map(zerovector, isqS)
     nrows, ncols = size(C)[2:3]
-    # adjoint of y = x / norm(x), as the `normalize` rrule of
-    # https://github.com/QuantumKitHub/TensorKit.jl/pull/637
-    normalize_pullback(Δy, x) = (n = norm(x); y = x / n; (Δy - y * real(dot(y, Δy))) / n)
 
     ΔC = map(eachcoordinate(C)) do co
         Δy = _entry_tangent(ΔC′, co...)
@@ -638,7 +632,8 @@ function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
         L = isqS[co′...]
         R = isqS[co...]
         Cc = C[co...]
-        Δx = normalize_pullback(Δy, L * Cc * R)
+        _, normalize_back = rrule(normalize, L * Cc * R)
+        _, Δx = normalize_back(Δy)
         add!(ΔisqS[co′...], Δx * (Cc * R)')
         add!(ΔisqS[co...], (L * Cc)' * Δx)
         return L' * Δx * R'
@@ -652,15 +647,13 @@ function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
         L = isqS[co′...]
         R = isqS[co...]
         M = absorb_left(E[co...], L)
-        Δx = normalize_pullback(Δy, absorb_right(M, R))
+        _, normalize_back = rrule(normalize, absorb_right(M, R))
+        _, Δx = normalize_back(Δy)
         add!(ΔisqS[co...], twistdual(M' * Δx, 1))
-        ΔEc, ΔL = _absorb_left_pullback(Δx * twistdual(R, 1)', E[co...], L, allocator)
-        add!(ΔisqS[co′...], ΔL)
-        return ΔEc
+        return _absorb_left_pullback!(ΔisqS[co′...], Δx * twistdual(R, 1)', E[co...], L, allocator)
     end
-    # isqS = squareroot(is), is = inv(S)
-    ΔS = map(is, isqS, ΔisqS) do i, q, Δq
-        return _inv_pullback(_squareroot_pullback(Δq, q, i), i)
+    ΔS = map(S, isqS, ΔisqS) do s, q, Δq
+        return ProjectTo(s)(_elementwise_mult(Δq, _root_kernel(inv_squareroot, q, s)))
     end
     return ΔC, ΔE, ΔS
 end
