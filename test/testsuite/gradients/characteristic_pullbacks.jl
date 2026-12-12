@@ -23,6 +23,9 @@ residual_tol = 1.0e2 * ctmrg_tol
 randlike(x::AbstractTensorMap) = randn(storagetype(x), space(x))
 randlike(x::AbstractArray) = map(randlike, x)
 
+"""Compare the independent corner and edge cotangents separately."""
+gradient_error(g::Tuple, ref::Tuple) = maximum(map(gradient_error, g, ref))
+
 function compare_pullbacks(vjp_env, vjp_state, pb_env, pb_full, ΔF)
     env, state = vjp_env(ΔF), vjp_state(ΔF)
     # A later Krylov matvec must leave both saved cotangents intact.
@@ -38,22 +41,28 @@ end
 function test_sweep_pullback(psi, env, alg, allocator)
     env = PEPSKit._fp_environment(env, alg.projector_alg)
     fixed = PEPSKit._fp_algorithm(alg)
-    actual, back, = PEPSKit._fp_sweep(Zygote.ZygoteRuleConfig(), psi, env, fixed, allocator)
+    actual, back, _, alignment = PEPSKit._fp_sweep(Zygote.ZygoteRuleConfig(), psi, env, fixed, allocator)
     expected, reference = Zygote.pullback(psi, env) do p, x
         first(PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(p), x, fixed, allocator))
     end
     @test actual ≈ expected rtol = pullback_tol
     seed = typeof(actual)(randlike(actual.corners), randlike(actual.edges))
-    dp, dx = back(seed, Val(:both))
+    signs = map(e -> randisometry(storagetype(e), space(e, 1) ← space(e, 1)), actual.edges)
+    env isa C4vCTMRGEnv && fill!(signs, first(signs)) # one shared C4v gauge
+    align_back, project = alignment(actual, env, signs, allocator)
+    b = project(seed)
+    dp, dx = back(b, Val(:both))
     rp, rx = reference(seed)
-    @test back(seed, Val(:state))[1] ≈ dp
-    @test back(seed, Val(:env))[2] ≈ dx
+    @test back(b, Val(:state))[1] ≈ dp
+    @test gradient_error(back(b, Val(:env))[2], dx) < pullback_tol
     # Saved results must still match AD after the next call reuses the scratch space.
-    back(2 * seed, Val(:both))
+    back(project(2 * seed), Val(:both))
     @test gradient_error(dp, rp) < pullback_tol
-    @test gradient_error(dx, rx) < pullback_tol
+    @test gradient_error(dx, project(rx)) < pullback_tol
 
     if env isa C4vCTMRGEnv
+        _, fold = Zygote.pullback(C4vCTMRGEnv, env.corners[1], env.edges[PEPSKit.NORTH])
+        @test gradient_error(b, fold(seed)) < pullback_tol
         # Both sweeps use the same edge projection. Its adjoint depends on the symmetry sector.
         e, d = env.edges[PEPSKit.NORTH], seed.edges[PEPSKit.NORTH]
         h = randlike(e)
@@ -61,10 +70,9 @@ function test_sweep_pullback(psi, env, alg, allocator)
         @test real(dot(d, PEPSKit._project_hermitian(h))) ≈ real(dot(only(project_back(d)), h)) atol = pullback_tol
     end
 
-    signs = map(e -> randisometry(storagetype(e), space(e, 1) ← space(e, 1)), actual.edges)
     align(x) = PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x, signs, allocator), env)
     _, align_ref = Zygote.pullback(align, actual)
-    @test gradient_error(PEPSKit._fp_alignment(actual, env, signs, allocator)(seed), only(align_ref(seed))) < pullback_tol
+    @test gradient_error(align_back(b), project(only(align_ref(seed)))) < pullback_tol
     return nothing
 end
 

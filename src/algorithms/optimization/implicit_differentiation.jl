@@ -245,11 +245,11 @@ function _rrule(
     env = _fp_environment(env_converged, alg.projector_alg)
     alg_fixed = _fp_algorithm(alg)
     prepare_frames = gradmode.solver_alg isa KrylovKit.KrylovAlgorithm ? _augmented_frames : _standalone_frames
-    env_conv, sweep_back, frame = _fp_sweep(config, state, env, alg_fixed, allocator; prepare_frames)
+    env_conv, sweep_back, frame, alignment = _fp_sweep(config, state, env, alg_fixed, allocator; prepare_frames)
 
     # Align exactly the sweep whose factorization is cached by the pullback.
     signs = compute_relative_phases(env_conv, env, _scrambling_env_gauge(alg), allocator)
-    align_back = _fp_alignment(env_conv, env, signs, allocator)
+    align_back, project_source = alignment(env_conv, env, signs, allocator)
     function ∂f(y, which)
         isnothing(frame) && return sweep_back(align_back(y), which)
         return sweep_back(align_back(y[1]), which, y[2])
@@ -259,7 +259,8 @@ function _rrule(
         Δenv = unthunk(Δenv′)
         Δenv isa AbstractZero && return NoTangent(), ZeroTangent(), Δenv, NoTangent()
         # evaluate the fixed-point gradient
-        source = isnothing(frame) ? Δenv : (Δenv, frame)
+        b = project_source(Δenv)
+        source = isnothing(frame) ? b : (b, frame)
         ∂E∂env = _fp_gradient(source, ∂f, gradmode.solver_alg)
         return NoTangent(), ZeroTangent(), ∂E∂env, NoTangent()
     end
@@ -318,7 +319,7 @@ function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::ManualIter)
     _, dx, dy = ∂f(y)
     ϵ = 1.0
     for i in 1:(alg.maxiter)
-        y′ = ∂E∂x + dy
+        y′ = VI.add(∂E∂x, dy)
         _, dxnew, dy = ∂f(y′)
         ϵnew = norm(dxnew - dx)
         Δϵ = ϵ - ϵnew

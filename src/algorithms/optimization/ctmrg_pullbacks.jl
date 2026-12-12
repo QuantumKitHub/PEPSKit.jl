@@ -1,4 +1,5 @@
 # A sweep pullback accepts Val(:env), Val(:state) or Val(:both).
+# Each sweep selects its alignment rule so the source and the matvec use the same coordinates.
 # Krylov iterations only need the environment action, followed by a single state action.
 # Each returned cotangent must outlive the allocator checkpoint and the next application.
 
@@ -110,7 +111,7 @@ function _fp_sweep(config, state, env, alg, allocator; prepare_frames = _standal
         _, dp, dx = pb(Δ)
         return dp, dx
     end
-    return result, back, nothing
+    return result, back, nothing, _fp_alignment
 end
 
 """Build simultaneous CTMRG's adjoint from cached contractions and spectral factors."""
@@ -184,10 +185,10 @@ function _fp_sweep(
         return dp, dx_frame
     end
     frame = isnothing(first(projectors).frame) ? nothing : map(p -> p.frame, projectors)
-    return result, back, frame
+    return result, back, frame, _fp_alignment
 end
 
-"""Build the C4v sweep adjoint while caching its single eigendecomposition."""
+"""Pull back a C4v eigensweep in the independent corner and north edge coordinates."""
 function _fp_sweep(
         config, state::InfinitePEPS, env::C4vCTMRGEnv, alg::C4vCTMRG{<:C4vEighProjector},
         allocator; prepare_frames = _standalone_frames
@@ -200,9 +201,11 @@ function _fp_sweep(
     p = _set_decomposition_truncation(alg.projector_alg, truncation_strategy(alg.projector_alg, Hn))
     (D, U, _), factor, frame = _retained_factors(Hn, decomposition_algorithm(p), prepare_frames)
     Eraw, bE = _fp_edge(env.edges[NORTH], U, U', O, allocator)
-    result, finish_back = rrule_via_ad(config, _c4v_eigh_environment, D, Eraw)
-    function back(Δ, which::Val{wrt}, z = nothing) where {wrt}
-        _, dD, dE = finish_back(Δ)
+    C, normalize_back = rrule(normalize, D)
+    E, edge_back = rrule_via_ad(config, c4v_renormalize_edge, Eraw)
+    function back((ΔC, ΔE), which::Val{wrt}, z = nothing) where {wrt}
+        _, dD = normalize_back(ΔC)
+        _, dE = edge_back(ΔE)
         de, dl, dr, da = bE(unthunk(dE), which)
         # The normalized corner and isometry are invariant under positive scaling of H.
         X, next_frame = factor(
@@ -215,12 +218,30 @@ function _fp_sweep(
         dx = if wrt === :state
             ZeroTangent()
         else
-            edges = [VI.add!!(de, de2), zero(env.edges[EAST]), zero(env.edges[SOUTH]), de1]
-            C4vCTMRGEnv(fill(dc, 1, 1, 1), reshape(edges, size(env.edges)))
+            # The west edge entering the enlarged corner is a flipped copy of the north edge.
+            dc, VI.add!!(VI.add!!(de, de2), _physical_flip_pullback(de1))
         end
         return dp, isnothing(z) || wrt === :state ? dx : (dx, next_frame)
     end
-    return result, back, frame
+    return C4vCTMRGEnv(C, E), back, frame, _c4v_fp_alignment
+end
+
+"""Pull back `x / dot(r, x)` with the reference tensor held fixed."""
+_fp_phase_back(d, x, r, a) = ProjectTo(x)(scale!(add(d, r, -dot(x, d) / conj(a)), inv(conj(a))))
+
+"""Fold the four edge sources once and apply the shared C4v gauge to one edge per iteration."""
+function _c4v_fp_alignment(env, reference, signs, allocator)
+    C, E = reference.corners[1], reference.edges[NORTH]
+    σ = first(signs)
+    function gauge_back(fix, x, r)
+        relative = fix(x, σ, σ, allocator)
+        a = dot(r, relative)
+        return d -> fix(_fp_phase_back(d, relative, r, a), σ', σ', allocator)
+    end
+    corner_back = gauge_back(fix_gauge_corner, env.corners[1], C)
+    edge_back = gauge_back(fix_gauge_edge, env.edges[NORTH], E)
+    back((dc, de)) = (corner_back(dc), edge_back(de))
+    return back, Δ -> _c4v_env_pullback(Δ, C, E)
 end
 
 """Cache the adjoint of frozen relative gauges and differentiable global overlap fixing."""
@@ -228,14 +249,12 @@ function _fp_alignment(env, reference, signs, allocator)
     relative = fix_relative_phases(env, signs, allocator)
     inverse_signs = adjoint.(signs)
     corners, edges = compute_global_phases(relative, reference)
-    # For y = x / dot(r, x), only x varies in a fixed-point matvec.
-    phase_back(d, x, r, a) = ProjectTo(x)(scale!(add(d, r, -dot(x, d) / conj(a)), inv(conj(a))))
     function back(Δ)
-        dc = map(phase_back, Δ.corners, relative.corners, reference.corners, corners)
-        de = map(phase_back, Δ.edges, relative.edges, reference.edges, edges)
+        dc = map(_fp_phase_back, Δ.corners, relative.corners, reference.corners, corners)
+        de = map(_fp_phase_back, Δ.edges, relative.edges, reference.edges, edges)
         return fix_relative_phases(typeof(relative)(dc, de), inverse_signs, allocator)
     end
-    return back
+    return back, identity
 end
 
 """Use separate environment/state VJPs during a Krylov fixed-point solve."""
