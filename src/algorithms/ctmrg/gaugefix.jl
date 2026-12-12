@@ -119,10 +119,10 @@ function _line_fixedpoint_isometries(tops, bottoms, allocator)
     ρs[1] = ρ₁
     ρ = ρ₁
     for k in n:-1:2
-        ρ = normalize(mps_transfer_right(ρ, tops[k], bottoms[k], allocator))
+        ρ = normalize!(mps_transfer_right(ρ, tops[k], bottoms[k], allocator))
         ρs[k] = ρ
     end
-    return map(ρ -> first(left_orth!(copy(ρ); positive = true)), ρs)
+    return map(ρ -> first(left_orth!(ρ; positive = true)), ρs)
 end
 
 function compute_relative_phases(envfinal::C4vCTMRGEnv{C, T}, envprev::C4vCTMRGEnv{C, T}, ::ScramblingEnvGauge, allocator) where {C, T}
