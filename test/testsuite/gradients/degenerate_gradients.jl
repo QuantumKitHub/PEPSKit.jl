@@ -5,6 +5,14 @@ using ..GradientUtils: ctmrg_algorithm, energy_and_gradient, finite_difference_d
 
 function degenerate_gradients(AT)
     return @testset "AKLT gradients, D = 2, χ = 4 ($AT)" verbose = true begin
+        @testset "Magnitude-ordered eigenvalues" begin
+            values = [1.0, -1.0, prevfloat(1.0)]
+            D = adapt(AT, DiagonalTensorMap(copy(values), ℂ^3))
+            Dblocks = adapt(AT, DiagonalTensorMap(values, Z2Space(0 => 2, 1 => 1)))
+            @test PEPSKit.is_degenerate_spectrum(D)
+            @test D == adapt(AT, DiagonalTensorMap(values, ℂ^3))
+            @test !PEPSKit.is_degenerate_spectrum(Dblocks)
+        end
         @testset "Degenerate eigenvalues" begin
             test_degenerate_gradient(AT, :C4vCTMRG, :C4vEighProjector)
         end

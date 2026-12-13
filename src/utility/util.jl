@@ -171,14 +171,15 @@ end
 function is_degenerate_spectrum(
         S; atol::Real = 0, rtol::Real = atol > 0 ? 0 : sqrt(eps(real(scalartype(S))))
     )
-    approx = (x, y) -> isapprox(real(x), real(y); atol, rtol)
+    approx = (x, y) -> isapprox(x, y; atol, rtol)
     # we need to distinguish vectors in the subspace
     # to avoid symmetry breaking rotations. vectors in
     # different blocks are safe.
     for (_, b) in blocks(S)
-        s = diagview(b)
-        n = length(s)
+        d = diagview(b)
+        n = length(d)
         n < 2 && continue
+        s = sort!(real.(d))
         left = view(s, 1:(n - 1))
         right = view(s, 2:n)
         mapreduce(approx, |, left, right; init = false) && return true
