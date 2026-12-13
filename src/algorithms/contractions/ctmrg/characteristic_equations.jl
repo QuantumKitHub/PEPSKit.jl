@@ -213,6 +213,8 @@ function _above_left(co, nrows, ncols)
         return dir, _next(r, nrows), _next(c, ncols)
     elseif dir == 4
         return dir, _next(r, nrows), _prev(c, ncols)
+    else
+        throw(ArgumentError(lazy"invalid direction $dir"))
     end
 end
 
@@ -227,6 +229,8 @@ function _left(co, nrows, ncols)
         return _prev(dir, 4), r, _next(c, ncols)
     elseif dir == 4
         return _prev(dir, 4), _next(r, nrows), c
+    else
+        throw(ArgumentError(lazy"invalid direction $dir"))
     end
 end
 function _above(co, nrows, ncols)
@@ -239,6 +243,8 @@ function _above(co, nrows, ncols)
         return dir, _next(r, nrows), c
     elseif dir == 4
         return dir, r, _prev(c, ncols)
+    else
+        throw(ArgumentError(lazy"invalid direction $dir"))
     end
 end
 
@@ -253,6 +259,8 @@ function _left_projector(co, nrows, ncols)
         return dir, r, _next(c, ncols)
     elseif dir == 4
         return dir, _next(r, nrows), c
+    else
+        throw(ArgumentError(lazy"invalid direction $dir"))
     end
 end
 
