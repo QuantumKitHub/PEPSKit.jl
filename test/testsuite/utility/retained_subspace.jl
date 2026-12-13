@@ -77,7 +77,10 @@ function test_retained_subspaces(AT, factor; fwd_alg = (;))
                 f(x) = objective(x, truncated)
                 g = only(Zygote.gradient(f, A))
                 @test storagetype(g) === storagetype(A)
-                @test real(dot(g, H)) ≈ (f(A + h * H) - f(A - h * H)) / (2h) rtol = 1.0e-7 atol = 1.0e-8
+                # Richardson extrapolation cancels the leading error in the central difference.
+                central_difference(δ) = (f(A + δ * H) - f(A - δ * H)) / (2δ)
+                fd = (4 * central_difference(h / 2) - central_difference(h)) / 3
+                @test real(dot(g, H)) ≈ fd rtol = 1.0e-7 atol = 1.0e-8
             end
 
             if iszero(gap) && reverse === :FullPullback
