@@ -4,6 +4,8 @@ $(TYPEDEF)
 CTMRG algorithm assuming a C₄ᵥ-symmetric PEPS, i.e. invariance under 90° spatial rotation and
 Hermitian reflection. This requires a single-site unit cell. The projector is obtained from
 `eigh` decomposing the Hermitian enlarged corner.
+The virtual sectors of a PEPS must share a Frobenius–Schur phase so that reflecting an edge twice restores it.
+For SU(2), this permits either all integer or all half-integer virtual spins.
 
 ## Fields
 
@@ -36,8 +38,17 @@ function C4vCTMRG(; kwargs...)
 end
 CTMRG_SYMBOLS[:C4vCTMRG] = C4vCTMRG
 
+"""Check local symmetry, allowing a common ket and bra phase that cancels in the sandwich."""
+_c4v_invariant(O, transformed, atol) = _isapprox_localsandwich(O, transformed; atol)
+function _c4v_invariant(O::PEPSSandwich, transformed, atol)
+    space.(O) == space.(transformed) || return false
+    phase = sign(dot(normalize(ket(O)), ket(transformed)))
+    return _isapprox_localsandwich(_mul_localsandwich(phase, O), transformed; atol)
+end
+
+# Zero absolute tolerance keeps TensorKit's precision-dependent relative tolerance.
 function check_input(
-        ::typeof(leading_boundary), network::InfiniteSquareNetwork, env::C4vCTMRGEnv, alg::C4vCTMRG; atol = 1.0e-10
+        ::typeof(leading_boundary), network::InfiniteSquareNetwork, env::C4vCTMRGEnv, alg::C4vCTMRG; atol = 0
     )
     # check unit cell size
     length(network) == 1 || throw(ArgumentError("C4v CTMRG is only compatible with single-site unit cells."))
@@ -48,21 +59,19 @@ function check_input(
     # check sufficient condition for equality and duality of spaces that we assume
     west_virtualspace(O) == _elementwise_dual(north_virtualspace(O)) ||
         throw(ArgumentError("C4v CTMRG requires south and west virtual space to be the dual of north and east virtual space."))
-    # check rotation invariance of the local tensors, with the exact spaceflips we assume
-    is_rotation_invariant = try
-        _isapprox_localsandwich(O, flip_virtualspace(_rotl90_localsandwich(O), [EAST, WEST]); atol)
-    catch
-        false # _isapprox_localsandwich errors if the symmetry action changes the spaces (e.g. in case of non self-dual irreps)
+    if O isa PEPSSandwich
+        all(t -> 0 < norm(t) < Inf, O) ||
+            throw(ArgumentError("C4v CTMRG requires nonzero PEPS tensors with finite norm."))
+        # Two reflections contribute the ket phase times the conjugate bra phase.
+        allequal(frobenius_schur_phase(c) for t in O for c in sectors(north_virtualspace(t))) ||
+            throw(ArgumentError("C4v CTMRG requires a common Frobenius–Schur phase across virtual sectors."))
     end
-    is_rotation_invariant || @warn("The local tensors are not invariant under 90° rotation. In general, C4v CTMRG is not expected to work in this case.")
-    # check the hermitian reflection invariance of the local tensors, with the exact spaceflips we assume
-    is_herm_reflection_invariant = try
-        _isapprox_localsandwich(O, flip_physicalspace(flip_virtualspace(herm_depth(O), [EAST, WEST])); atol)
-    catch
-        false
-    end
-    is_herm_reflection_invariant || @warn("The local tensors are not invariant under hermitian reflection. In general, C4v CTMRG is not expected to work in this case.")
-    # TODO: check compatibility of network and environment spaces in general?
+    rotated = flip_virtualspace(_rotl90_localsandwich(O), [EAST, WEST])
+    _c4v_invariant(O, rotated, atol) ||
+        throw(ArgumentError("C4v CTMRG requires invariance under 90° rotation."))
+    reflected = flip_physicalspace(flip_virtualspace(herm_depth(O), [EAST, WEST]))
+    _c4v_invariant(O, reflected, atol) ||
+        throw(ArgumentError("C4v CTMRG requires invariance under Hermitian reflection."))
     return nothing
 end
 
@@ -97,9 +106,9 @@ function ctmrg_iteration(network, env::C4vCTMRGEnv, alg::C4vCTMRG, allocator)
     projector_alg = alg.projector_alg
     enlarged_corner = c4v_enlarge(network, env, projector_alg, allocator)
     projector, info = c4v_projector!(enlarged_corner, projector_alg)
-    edge′ = c4v_renormalize_edge(network, env, projector, allocator)
-    corner′ = c4v_renormalize_corner(edge′, projector, info, projector_alg, allocator)
-    return C4vCTMRGEnv(corner′, edge′), info
+    # TODO: possible missing twists for fermions
+    raw_edge = renormalize_north_edge(env.edges[NORTH], projector, projector', network[1, 1], allocator)
+    return _c4v_renormalize(raw_edge, projector, info, projector_alg, allocator), info
 end
 
 """Report unsupported projector algorithms when enlarging a C₄ᵥ corner."""
@@ -108,7 +117,8 @@ function c4v_enlarge(network, env, alg::ProjectorAlgorithm, allocator)
 end
 
 """
-Renormalize the single C₄ᵥ edge tensor.
+Project the compressed north edge onto its Hermitian part and normalize it.
+The input `raw_edge` is the result of the contraction
 ```
         |~~~|-←-E-←-|~~~|
     -←--| P'|   |   | P |--←-
@@ -116,15 +126,15 @@ Renormalize the single C₄ᵥ edge tensor.
                 |
 ```
 """
-function c4v_renormalize_edge(network, env::C4vCTMRGEnv, projector, allocator)
-    # TODO: possible missing twists for fermions
-    new_edge = renormalize_north_edge(env.edges[1], projector, projector', network[1, 1], allocator)
-    # additional Hermitian projection step for numerical stability
-    return normalize(_project_hermitian(new_edge))
+c4v_renormalize_edge(raw_edge) = normalize(_project_hermitian(raw_edge))
+
+"""Build the C₄ᵥ environment from the retained corner spectrum and the compressed north edge."""
+function _c4v_eigh_environment(D, raw_edge)
+    return C4vCTMRGEnv(normalize(D), c4v_renormalize_edge(raw_edge))
 end
 
 """
-Renormalize the single C₄ᵥ corner tensor.
+Build the new C₄ᵥ environment using the compressed north edge and the corner tensor.
 ```
     C-←-E-←-|~~~|
     |   |   | P |-←-
@@ -153,18 +163,19 @@ to rewrite the renormalized corner as
 which reuses the renormalized edge `E′` (`new_edge`).
 (Credit: https://github.com/qiyang-ustc/QRCTM/blob/dd160116c3d7b02076691ceaf0a9833511ae532d/heisenberg.py#L80)
 """
-function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vEighProjector, allocator)
-    return normalize(info.D)
+function _c4v_renormalize(raw_edge, projector, info, ::C4vEighProjector, allocator)
+    return _c4v_eigh_environment(info.D, raw_edge)
 end
-function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vQRProjector, allocator)
+function _c4v_renormalize(raw_edge, projector, info, ::C4vQRProjector, allocator)
     # TODO: possible missing twists for fermions
     # contract updated edge and R
+    new_edge = c4v_renormalize_edge(raw_edge)
     edge′ = physical_flip(new_edge)
     ER = edge′ * twistdual(info.R, 1)
     # contract (edge′, R) with projector
     new_corner = contract_edges(ER, projector, allocator)
     new_corner = project_hermitian(new_corner)
-    return normalize(new_corner)
+    return C4vCTMRGEnv(normalize(new_corner), new_edge)
 end
 
 """Contract two C4v CTMRG edge tensors into a corner tensor."""
@@ -250,6 +261,17 @@ Pullback of `_project_hermitian`. The map is self-adjoint for abelian sectors, b
 function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     # (Δ + _dag(_physical_flip_pullback(Δ))) / 2, with the sum and scaling done by the permutation in `_dag!`
     return _dag!(scale(Δ, one(T) / 2), _physical_flip_pullback(Δ), one(T) / 2, One())
+end
+
+"""Restrict the C4v adjoint operator and its source to Hermitian corner and edge variations."""
+_c4v_project_cotangents(ΔC, ΔE) = project_hermitian(ΔC), _project_hermitian_pullback(ΔE)
+
+function ChainRulesCore.rrule(::typeof(_project_hermitian), E::CTMRGEdgeTensor)
+    function back(Δ)
+        dE = unthunk(Δ)
+        return NoTangent(), dE isa AbstractZero ? dE : ProjectTo(E)(_project_hermitian_pullback(dE))
+    end
+    return _project_hermitian(E), back
 end
 
 #

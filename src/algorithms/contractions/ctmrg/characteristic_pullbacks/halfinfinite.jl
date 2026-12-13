@@ -19,8 +19,10 @@ function halfinfinite_characteristic_pullbacks(network, C, E, s, U, V, iSfp, all
     )
     EiCiEPLt = map(X -> twistdual(X, codomainind(X)), cache.EiCiEPL)
     PLpartt = map(X -> twistdual(X, codomainind(X)), cache.PLpart)
+    root_back(roots) = map(r -> _root_pullback(r, _root_kernel(fourthroot, r)), roots)
+    backR, backL = root_back(cache.isqsR), root_back(cache.isqsL)
     vjp_env, vjp_state = _characteristic_pullbacks(
-        _halfinfinite_characteristic_pullback, (; cache..., EiCiEPLt, PLpartt, allocator)
+        _halfinfinite_characteristic_pullback, (; cache..., EiCiEPLt, PLpartt, backR, backL, allocator)
     )
     return F, vjp_env, vjp_state
 end
@@ -31,7 +33,7 @@ _eplt_legs(EPL) = _twist_for_adjoint_legs(EPL, (1, 2, 3), (4, 5, 6))
 """
     _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator) -> (ΔPR, ΔEPL)
 
-Pullback of `E´ = contract_PREPL(PR, EPL)` for the cotangent `ΔE´`, added to `ΔPR` and `ΔEPL`.
+Write the cotangent of `EPL` and add the cotangent of `PR` for `E´ = contract_PREPL(PR, EPL)`.
 """
 function _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator)
     # the twisted copies and ΔPRc are temporaries from the allocator
@@ -42,7 +44,7 @@ function _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator)
     ΔPRc = isempty(contracted) ? ΔPR : zerovector!(_temp!(temps, ΔPR, allocator))
     @tensor allocator = allocator ΔPRc[x; a b c] += ΔE´t[x s1 s2; e] * conj(EPL[a b c s1 s2; e])
     isempty(contracted) || add!(ΔPR, twist!(ΔPRc, contracted .+ 1))
-    @tensor allocator = allocator ΔEPL[a b c s1 s2; e] += conj(PRt[x; a b c]) * ΔE´[x s1 s2; e]
+    @tensor allocator = allocator ΔEPL[a b c s1 s2; e] = conj(PRt[x; a b c]) * ΔE´[x s1 s2; e]
     _release!(allocator, cp, temps)
     return ΔPR, ΔEPL
 end
@@ -79,35 +81,32 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
     (;
         coordinates, nrows, ncols, C, E, s, U, V, iSfp, is, isqsR, isqsL, Ud, Vd, iCi, Or, EC,
         PRpart, PR, PLpart, PL, EiCi, EPL, EiCiEPL, C´, E´, s´, λC, λE, λs, PREC, Y3, Y5,
-        EiCiEPLt, PLpartt, allocator,
+        EiCiEPLt, PLpartt, backR, backL, allocator,
     ) = cache
     ΔF1, ΔF2, ΔF3, ΔF4, ΔF5 = ΔF
 
     # accumulate in the common scalar type; cotangents of real inputs are projected at the end
     T = promote_type(
-        scalartype(C[1]), scalartype(U[1]), scalartype(V[1]), scalartype(EC[1]), scalartype(ΔF1[1])
+        scalartype(C[1]), scalartype(U[1]), scalartype(V[1]), scalartype(EC[1]),
+        map(d -> scalartype(first(d)), ΔF)...
     )
-    zeros_like(X) = map(x -> zerovector(x, T), X)
-    ΔC = zeros_like(C)
-    ΔE = zeros_like(E)
-    Δs = zeros_like(s)
-    Δu = zeros_like(U)
-    Δv = zeros_like(V)
+    # Each residual contains minus its own variable.
+    ΔC, ΔE, Δu, Δs, Δv = map((C, E, U, s, V), ΔF) do X, dF
+        return state ? nothing : map((x, d) -> scale!(similar(x, T), d, -1), X, dF)
+    end
     # the cotangents of the intermediates are temporaries from the allocator, freed when this
     # call returns
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     temp_zeros_like(X) = map(x -> zerovector!(_temp!(temps, x, allocator, T)), X)
     ΔEiCiEPL = temp_zeros_like(EiCiEPL)
-    ΔEPL = temp_zeros_like(EPL)
+    ΔEPL = map(x -> _temp!(temps, x, allocator, T), EPL)
     ΔPR = temp_zeros_like(PR)
     ΔPLpart = temp_zeros_like(PLpart)
     ΔEC = temp_zeros_like(EC)
-    ΔEiCi = state ? nothing : temp_zeros_like(EiCi)
-    ΔiCi = temp_zeros_like(iCi)
-    Δis = zeros_like(is)
-    ΔisqsR = zeros_like(isqsR)
-    ΔisqsL = zeros_like(isqsL)
-    ΔO = state ? map(zeros_like, Or) : nothing
+    ΔEiCi, ΔiCi, Δis, ΔisqsR, ΔisqsL = map((EiCi, iCi, is, isqsR, isqsL)) do X
+        return state ? nothing : temp_zeros_like(X)
+    end
+    ΔO = state ? map(o -> map(x -> zerovector(x, T), o), Or) : nothing
 
     for co in coordinates
         prev = _prev_coordinate(co, nrows, ncols)
@@ -118,16 +117,14 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
 
         # F1 = C´/λC − C,  C´ = PR[prev] EiCiEPL
         ΔλC = -dot(C´[co...], ΔF1[co...]) / conj(λC[co...])^2
-        add!(ΔC[co...], ΔF1[co...], -1)
-        add!(ΔC[co...], C´[co...], conj(ΔλC))
+        state || add!(ΔC[co...], C´[co...], conj(ΔλC))
         ΔC´ = add(C[co...], ΔF1[co...], inv(conj(λC[co...])), ΔλC) # ΔF1 / conj(λC) + ΔλC C
         mul!(ΔPR[prev...], ΔC´, EiCiEPLt[co...]', true, true)
         _mul_adj_twistdual!(ΔEiCiEPL[co...], PR[prev...], ΔC´)
 
         # F2 = E´/λE − E,  E´ = contract_PREPL(PR[lp], EPL)
         ΔλE = -dot(E´[co...], ΔF2[co...]) / conj(λE[co...])^2
-        add!(ΔE[co...], ΔF2[co...], -1)
-        add!(ΔE[co...], E´[co...], conj(ΔλE))
+        state || add!(ΔE[co...], E´[co...], conj(ΔλE))
         ΔE´ = add(E[co...], ΔF2[co...], inv(conj(λE[co...])), ΔλE) # ΔF2 / conj(λE) + ΔλE E
         _prepl_pullback!(ΔPR[lp...], ΔEPL[co...], ΔE´, PR[lp...], EPL[co...], allocator)
 
@@ -135,26 +132,29 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
         Δλs = -dot(s´[co...], ΔF4[co...]) / conj(λs[co...])^2
         Δλs += -dot(Y3[co...], ΔF3[co...]) / conj(λs[co...])^2
         Δλs += -dot(Y5[co...], ΔF5[co...]) / conj(λs[co...])^2
-        add!(Δs[co...], ΔF4[co...], -1)
-        add!(Δs[co...], s´[co...], conj(Δλs))
+        state || add!(Δs[co...], s´[co...], conj(Δλs))
         Δs´ = add(s[co...], ΔF4[co...], inv(conj(λs[co...])), Δλs) # ΔF4 / conj(λs) + Δλs s
         mul!(ΔPR[co...], Δs´, PLpartt[co...]', true, true)
         _mul_adj_twistdual!(ΔPLpart[co...], PR[co...], Δs´)
 
         # F3 = perp_u(absorb_left(EiCiEPL, isqsR[lv])) iSfp/λs − u; ΔA3 is the cotangent of
         # the absorbed term
-        add!(Δu[co...], ΔF3[co...], -1)
-        ΔA3 = _perp_left(U[co...], ΔF3[co...] * iSfp[co...]' / conj(λs[co...]))
-        ΔEiCiEPL_co, ΔisqsR_lv = _absorb_left_pullback(ΔA3, EiCiEPL[co...], isqsR[lv...], allocator)
+        ΔA3 = _temp!(temps, U[co...], allocator, T)
+        mul!(ΔA3, ΔF3[co...], iSfp[co...]', inv(conj(λs[co...])), false)
+        mul!(ΔA3, U[co...], U[co...]' * ΔA3, -1, true)
+        ΔEiCiEPL_co = _absorb_left_pullback!(
+            state ? nothing : ΔisqsR[lv...], ΔA3, EiCiEPL[co...], isqsR[lv...], allocator
+        )
         add!(ΔEiCiEPL[co...], ΔEiCiEPL_co)
-        add!(ΔisqsR[lv...], ΔisqsR_lv)
 
         # F5 = iSfp perp_v(absorb_right(PREC, isqsL[rv]))/λs − v,  PREC = PR EC[next]; ΔA5 is
         # the cotangent of the absorbed term
-        add!(Δv[co...], ΔF5[co...], -1)
-        ΔA5 = _perp_right(V[co...], iSfp[co...]' * ΔF5[co...] / conj(λs[co...]))
-        ΔPREC, ΔisqsL_rv = _absorb_right_pullback(ΔA5, PREC[co...], isqsL[rv...], allocator)
-        add!(ΔisqsL[rv...], ΔisqsL_rv)
+        ΔA5 = _temp!(temps, V[co...], allocator, T)
+        mul!(ΔA5, iSfp[co...]', ΔF5[co...], inv(conj(λs[co...])), false)
+        mul!(ΔA5, ΔA5 * V[co...]', V[co...], -1, true)
+        ΔPREC = _absorb_right_pullback!(
+            state ? nothing : ΔisqsL[rv...], ΔA5, PREC[co...], isqsL[rv...], allocator
+        )
         _mul_twistdual_adj!(ΔPR[co...], ΔPREC, EC[next...])
         _mul_adj_twistdual!(ΔEC[next...], PR[co...], ΔPREC)
     end
@@ -177,8 +177,9 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
         rv = _rightvec_invfroot_indices(co, nrows, ncols)
 
         # EPL = contract_EPL(E[ab], PL, Or)
-        ΔE_ab, ΔPL, ΔO_co = _epl_pullback(
-            ΔEPL[co...], E[ab...], PL[co...], Or[co...], allocator, Val(state), Val((!state, true))
+        ΔE_ab, ΔPL, ΔO_co = _site_pullback(
+            Val(:edge), ΔEPL[co...], E[ab...], PL[co...], Or[co...], allocator,
+            Val(state), Val((!state, true))
         )
         if state
             ΔO[co...] = _add_localsandwich(ΔO[co...], ΔO_co)
@@ -187,15 +188,14 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
         end
 
         # PL = absorb_left(PLpart, is[ps])
-        ΔPLpart_co, Δis_ps = _absorb_left_pullback(ΔPL, PLpart[co...], is[ps...], allocator)
+        Δis_ps = state ? nothing : Δis[ps...]
+        ΔPLpart_co = _absorb_left_pullback!(Δis_ps, ΔPL, PLpart[co...], is[ps...], allocator)
         add!(ΔPLpart[co...], ΔPLpart_co)
-        add!(Δis[ps...], Δis_ps)
         # PLpart = EC[next] Vd
         mul!(ΔEC[next...], ΔPLpart[co...], Vd[co...]', true, true)
 
         # PR = absorb_right(PRpart, is[ps]),  PRpart = Ud EC
-        ΔPRpart, Δis_ps = _absorb_right_pullback(ΔPR[co...], PRpart[co...], is[ps...], allocator)
-        add!(Δis[ps...], Δis_ps)
+        ΔPRpart = _absorb_right_pullback!(Δis_ps, ΔPR[co...], PRpart[co...], is[ps...], allocator)
         mul!(ΔEC[co...], Ud[co...]', ΔPRpart, true, true)
 
         state && continue
@@ -203,20 +203,18 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
         # U = Ufp + perp_u(u),  V = Vfp + perp_v(v)
         ΔUd = ΔPRpart * EC[co...]'
         ΔVd = EC[next...]' * ΔPLpart[co...]
-        ΔUdag, ΔisqsR_lv = _absorb_right_pullback(ΔUd, U[co...]', isqsR[lv...], allocator)
-        add!(ΔisqsR[lv...], ΔisqsR_lv)
-        add!(Δu[co...], _perp_left(U[co...], ΔUdag'))
-        ΔVdag, ΔisqsL_rv = _absorb_left_pullback(ΔVd, V[co...]', isqsL[rv...], allocator)
-        add!(ΔisqsL[rv...], ΔisqsL_rv)
-        add!(Δv[co...], _perp_right(V[co...], ΔVdag'))
+        ΔUdag = _absorb_right_pullback!(ΔisqsR[lv...], ΔUd, U[co...]', isqsR[lv...], allocator)
+        ΔVdag = _absorb_left_pullback!(ΔisqsL[rv...], ΔVd, V[co...]', isqsL[rv...], allocator)
+        mul!(add!(Δu[co...], ΔUdag'), U[co...], U[co...]' * ΔUdag', -1, true)
+        mul!(add!(Δv[co...], ΔVdag'), ΔVdag' * V[co...]', V[co...], -1, true)
     end
 
     for co in coordinates
         # EC = enlarge_northwest_corner(E[left], iCi[above_left], E[ab], Or), whose first two
         # factors are EiCi
         ab = _above(co, nrows, ncols)
-        ΔEiCi_co, ΔE_ab, ΔO_co = _ec_pullback(
-            ΔEC[co...], EiCi[co...], E[ab...], Or[co...], allocator,
+        ΔEiCi_co, ΔE_ab, ΔO_co = _site_pullback(
+            Val(:corner), ΔEC[co...], EiCi[co...], E[ab...], Or[co...], allocator,
             Val(state), Val((!state, !state))
         )
         if state
@@ -249,10 +247,11 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
 
     for co in coordinates
         # isqsR = fourthroot(is' is),  isqsL = fourthroot(is is'),  is = inv(s)
-        ΔtR = _fourthroot_pullback(ΔisqsR[co...], isqsR[co...], is[co...]' * is[co...])
-        ΔtL = _fourthroot_pullback(ΔisqsL[co...], isqsL[co...], is[co...] * is[co...]')
-        add!(Δis[co...], is[co...] * (ΔtR + ΔtR') + (ΔtL + ΔtL') * is[co...])
-        add!(Δs[co...], _inv_pullback(Δis[co...], is[co...]))
+        ΔtR = backR[co...](ΔisqsR[co...])[2]
+        ΔtL = backL[co...](ΔisqsL[co...])[2]
+        is_co = is[co...]
+        add!(Δis[co...], is_co * (ΔtR + ΔtR') + (ΔtL + ΔtL') * is_co)
+        add!(Δs[co...], is_co' * Δis[co...] * is_co', -1)
     end
     _release!(allocator, cp, temps)
     return _project_like(ΔC, C), _project_like(ΔE, E), _project_like(Δu, U),

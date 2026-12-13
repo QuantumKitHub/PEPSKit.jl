@@ -204,6 +204,16 @@ using .ExamplesTFIsing
 
 # Gradients
 # ---------
+module GradientUtils
+    include("gradients/gradient_utility.jl")
+end
+
+module GradientsDegenerate
+    include("gradients/degenerate_gradients.jl")
+    export degenerate_gradients
+end
+using .GradientsDegenerate
+
 module GradientsC4vCTMRG
     include("gradients/c4v_ctmrg_gradients.jl")
     export gradients_c4v
@@ -215,6 +225,16 @@ module GradientsCTMRG
     export gradients_asymmetric, gradients_asymmetric_276
 end
 using .GradientsCTMRG
+
+module PullbackFixtures
+    include("gradients/pullback_fixtures.jl")
+end
+
+module GradientsFixedPointPullbacks
+    include("gradients/fixedpoint_pullbacks.jl")
+    export fixedpoint_pullbacks
+end
+using .GradientsFixedPointPullbacks
 
 module GradientsCharacteristicPullbacks
     include("gradients/characteristic_pullbacks.jl")
@@ -287,6 +307,12 @@ using .ToolboxMPOTerms
 
 # Utility
 # -------
+module UtilityRetainedSubspace
+    include("utility/retained_subspace.jl")
+    export utility_retained_subspace
+end
+using .UtilityRetainedSubspace
+
 module UtilityCorrelator
     include("utility/correlator.jl")
     export utility_correlator_infinite_peps, utility_correlator_purified_ipepo

@@ -285,6 +285,14 @@ end
 ## Reverse-rule algorithms
 #
 
+"""Compute and truncate a single dense compact SVD."""
+function _split_full(A, alg::SVDAdjoint, with_error = true)
+    full = svd_compact(A, alg.fwd_alg.alg)
+    kept, inds = truncate(svd_trunc!, full, alg.fwd_alg.trunc)
+    err = with_error ? truncation_error(diagview(full[2]), inds) : nothing
+    return full, kept, inds, err
+end
+
 # Both full-spectrum SVD rules wrap MatrixAlgebraKit's svd_pullback!
 # https://github.com/QuantumKitHub/MatrixAlgebraKit.jl/blob/b76c7bb60014ecfead6925d0df6cb4b8d7c2668a/src/pullbacks/svd.jl#L33
 function ChainRulesCore.rrule(
@@ -292,26 +300,9 @@ function ChainRulesCore.rrule(
         t::AbstractTensorMap,
         alg::SVDAdjoint{F, R}
     ) where {F <: TruncatedAlgorithm{<:MatrixAlgebraKit.Algorithm}, R <: FullPullback}
-    # TODO: filter out any decomposition algorithm that doesn't give access to the full spectrum
-
-    U, S, Vᴴ = svd_compact(t, alg.fwd_alg.alg)
-    (Ũ, S̃, Ṽᴴ), inds = truncate(svd_trunc!, (U, S, Vᴴ), alg.fwd_alg.trunc)
-    result = f === svd_trunc! ?
-        (Ũ, S̃, Ṽᴴ, truncation_error(diagview(S), inds)) : (Ũ, S̃, Ṽᴴ)
-
-    function svd_trunc!_full_pullback((ΔU, ΔS, ΔVᴴ))
-        ΔUSVᴴ = map(unthunk, (ΔU, ΔS, ΔVᴴ))
-        Δt = svd_pullback!(
-            zeros(storagetype(t), space(t)), t, (U, S, Vᴴ), ΔUSVᴴ, inds;
-            gauge_atol = _get_pullback_gauge_tol(ΔUSVᴴ, alg.rrule_alg.verbosity), degeneracy_atol = alg.rrule_alg.degeneracy_atol,
-        )
-        return NoTangent(), Δt, NoTangent()
-    end
-    function svd_trunc!_full_pullback(::Tuple{ZeroTangent, ZeroTangent, ZeroTangent})
-        return NoTangent(), ZeroTangent(), NoTangent()
-    end
-
-    return result, svd_trunc!_full_pullback
+    full, kept, inds, err = _split_full(t, alg, f === svd_trunc!)
+    result = f === svd_trunc! ? (kept..., err) : kept
+    return result, _matrix_pullback(svd_pullback!, t, full, alg.rrule_alg, inds)
 end
 
 # `block(::AdjointTensorMap, c)` hands back a `LinearAlgebra.Adjoint`
@@ -343,33 +334,26 @@ end
 
 # Shared reverse pass wrapping MatrixAlgebraKit's svd_trunc_pullback! (also works for IterSVD).
 function _svd_pullback(t, alg::SVDAdjoint{F, <:TruncPullback}, (U, S, Vᴴ)) where {F}
-    function svd_trunc!_trunc_pullback((ΔU, ΔS, ΔVᴴ))
-        ΔUSVᴴ = map(unthunk, (ΔU, ΔS, ΔVᴴ))
-        Δf = svd_trunc_pullback!(
-            zeros(storagetype(t), space(t)), t, (U, S, Vᴴ), ΔUSVᴴ;
-            gauge_atol = _get_pullback_gauge_tol(ΔUSVᴴ, alg.rrule_alg.verbosity), degeneracy_atol = alg.rrule_alg.degeneracy_atol,
-        )
-        return NoTangent(), Δf, NoTangent()
-    end
-    function svd_trunc!_trunc_pullback(::Tuple{ZeroTangent, ZeroTangent, ZeroTangent})
-        return NoTangent(), ZeroTangent(), NoTangent()
-    end
+    return _matrix_pullback(svd_trunc_pullback!, t, (U, S, Vᴴ), alg.rrule_alg)
+end
 
-    return svd_trunc!_trunc_pullback
+"""Scale the Krylov tolerance to the smallest retained singular value."""
+_svd_frame_solver(solver::TruncPullback, S) = solver
+function _svd_frame_solver(solver, S)
+    # update rrule_alg tolerance to be compatible with smallest singular value
+    smallest_sval = minimum(((_, b),) -> minimum(diag(b)), blocks(S))
+    proper_tol = clamp(solver.tol, eps(scalartype(S))^(3 / 4), 1.0e-2 * smallest_sval)
+    return @set solver.tol = proper_tol
 end
 
 # Shared reverse pass using KrylovKit's adjoint solvers.
 function _svd_pullback(
         f, alg::SVDAdjoint{F, R}, (U, S, Vᴴ)
     ) where {F, R <: Union{GMRES, BiCGStab, Arnoldi}}
-    # update rrule_alg tolerance to be compatible with smallest singular value
-    smallest_sval = minimum(((_, b),) -> minimum(diag(b)), blocks(S))
-    proper_tol = clamp(alg.rrule_alg.tol, eps(scalartype(S))^(3 / 4), 1.0e-2 * smallest_sval)
-    rrule_alg = @set $(alg.rrule_alg).tol = proper_tol
+    rrule_alg = _svd_frame_solver(alg.rrule_alg, S)
 
-    function svd_trunc!_itersvd_pullback((ΔU, ΔS, ΔVᴴ))
+    return _factor_pullback(Val(3)) do ΔU, ΔS, ΔVᴴ
         Δf = similar(f)
-        ΔU, ΔS, ΔVᴴ, = map(unthunk, (ΔU, ΔS, ΔVᴴ))
 
         for (c, b) in blocks(Δf)
             Uc, Sc, Vᴴc = block(U, c), block(S, c), block(Vᴴ, c)
@@ -414,11 +398,6 @@ function _svd_pullback(
                 ),
             )
         end
-        return NoTangent(), Δf, NoTangent()
+        return Δf
     end
-    function svd_trunc!_itersvd_pullback(::Tuple{ZeroTangent, ZeroTangent, ZeroTangent})
-        return NoTangent(), ZeroTangent(), NoTangent()
-    end
-
-    return svd_trunc!_itersvd_pullback
 end
