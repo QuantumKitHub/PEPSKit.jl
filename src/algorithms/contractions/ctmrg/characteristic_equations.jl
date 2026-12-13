@@ -70,15 +70,12 @@ function contract_E´(Ud::RightProjector{S, 3}, EnVd::LeftProjector{S, 5}, alloc
     return E´
 end
 
-"""
-    c4v_characteristic_equation(n, C, E, u, Ufp, ULfp, iCfp, allocator)
+raw"""
+    c4v_characteristic_equation(n, C, E, u, Ufp, iCfp, allocator)
 
-The characteristic equations ``F(n, C, E, u) = 0`` of a converged C4v CTMRG contraction, for
-the fixed-point left isometry `Ufp`, its left null space `ULfp` and the inverse `iCfp` of the
-fixed-point corner. Here, ``n`` is the `InfiniteSquareNetwork` containing the state variable
-being optimized, and ``(C, E, u)`` represents a C4v symmetric contraction environment. ``C``
-and ``E`` directly represent the corner and edge tensors, while ``u`` parametrizes a
-differentiable projector ``U`` as ``U = U_{fp} + U_{L,fp} * u``.
+The characteristic equations ``F(n, C, E, u) = 0`` of a converged C4v CTMRG contraction for the network `n`, fixed-point isometry `Ufp` and inverse corner `iCfp`.
+The corner ``C`` and edge ``E`` are independent tensors, while ``u`` parametrizes ``U = U_{fp} + P_{\perp} u`` with ``P_{\perp} = I - U_{fp} U_{fp}^{\dagger}``.
+The third equation subtracts the full ``u`` so that ``U_{fp}^{\dagger} u = 0`` at the root.
 
 ``F`` is a tuple of three tensors, corresponding to an equation for ``C``, ``E`` and ``u``
 respectively:
@@ -101,7 +98,7 @@ respectively:
     |   |   | U |---Cfp^{-1}  - λC * --u-- 
     E---O---|~~~|
     |   |
-    [ ULfp†]
+    [ P⊥ ]
       |
 ```
 where ``λ_C`` and ``λ_E`` are defined as the inner product of the first term in the first two
@@ -120,14 +117,14 @@ hand-written pullbacks in `c4v_characteristic_pullbacks` reuse:
 - `λC`, `λE`: their overlaps with `Ch` and `Eh`
 - `Y`: the first term of the third equation, times ``λ_C``
 """
-function c4v_characteristic_equation(n, C, E, u, Ufp, ULfp, iCfp, allocator)
+function c4v_characteristic_equation(n, C, E, u, Ufp, iCfp, allocator)
     O = n[1, 1]
 
     # project input
     Ch = project_hermitian(C)
     Eh = _project_hermitian(E)
 
-    U = Ufp + ULfp * u # left isometry; the right projector is U†
+    U = Ufp + _perp_left(Ufp, u)
     Ep = physical_flip(Eh) # edge (west or south)
 
     # evaluate partial contractions to reuse
@@ -146,7 +143,7 @@ function c4v_characteristic_equation(n, C, E, u, Ufp, ULfp, iCfp, allocator)
     F2 = _characteristic_residual(E´, λE, Eh)
 
     # F3: u
-    Y = (ULfp' * W) * iCfp
+    Y = _perp_left(Ufp, W) * iCfp
     F3 = _characteristic_residual(Y, λC, u)
 
     cache = (; O, U, Ch, Eh, Ep, EnVd, W, C´, E´, λC, λE, Y)

@@ -1,4 +1,4 @@
-using Test
+using Test, LinearAlgebra
 using PEPSKit, TensorKit, Zygote
 using PEPSKit: halfinfinite_characteristic_pullbacks, c4v_characteristic_pullbacks,
     _halfinfinite_characteristic_root, _c4v_characteristic_root, _c4v_corner_inverse,
@@ -24,7 +24,7 @@ function compare_pullbacks(vjp_env, vjp_state, reference, ΔF)
     state_ref, env_ref... = reference(ΔF)
     @test gradient_error(state.A, state_ref.A) < pullback_tol
     @test gradient_error(env, env_ref) < pullback_tol
-    return nothing
+    return env
 end
 
 """Check the half-infinite characteristic equations and absorption of inverse roots."""
@@ -51,16 +51,18 @@ end
 """Check the C4v eigenvalue and QR characteristic equations, including off-root cotangents."""
 function test_characteristic_pullback(ψ, env, alg::C4vCTMRG, isroot)
     allocator = scheduler_allocator(ψ)
-    (; C, E, U, UL) = _c4v_characteristic_root(ψ, env, alg, allocator)
+    (; C, E, U) = _c4v_characteristic_root(ψ, env, alg, allocator)
     F0, vjp_env, vjp_state = c4v_characteristic_pullbacks(
-        InfiniteSquareNetwork(ψ), C, E, U, UL, allocator; projector_alg = alg.projector_alg
+        InfiniteSquareNetwork(ψ), C, E, U, allocator; projector_alg = alg.projector_alg
     )
     isroot && @test all(<(100 * alg.tol), characteristic_residual_norms(alg.projector_alg, F0, C))
     iC = _c4v_corner_inverse(alg.projector_alg, C)
-    u = zeros(storagetype(U), space(UL, numind(UL))' ← space(U, numind(U))')
-    _, reference = Zygote.pullback(ψ, C, E, u) do A, C′, E′, u′
-        first(c4v_characteristic_equation(InfiniteSquareNetwork(A), C′, E′, u′, U, UL, iC, allocator))
+    _, reference = Zygote.pullback(ψ, C, E, zerovector(U)) do A, C′, E′, u
+        first(c4v_characteristic_equation(InfiniteSquareNetwork(A), C′, E′, u, U, iC, allocator))
     end
-    compare_pullbacks(vjp_env, vjp_state, reference, randlike.(F0))
+    ΔF = randlike.(F0)
+    _, _, Δu = compare_pullbacks(vjp_env, vjp_state, reference, ΔF)
+    # Along U only the direct −u term of the third equation contributes.
+    @test norm(U' * (Δu + ΔF[3])) ≤ pullback_tol * norm(Δu)
     return nothing
 end

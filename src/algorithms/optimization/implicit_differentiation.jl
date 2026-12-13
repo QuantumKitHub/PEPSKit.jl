@@ -502,11 +502,9 @@ end
 
 """
     _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
-        -> (; env_fixed, info, C, E, U, UL)
+        -> (; env_fixed, info, C, E, U)
 
-The root of the C4v characteristic equations at the converged environment `env`: the gauge-fixed
-environment `env_fixed`, its corner `C` and edge `E`, and the gauge-fixed projector `U` with its
-null space `UL`.
+Return the gauge-fixed environment, corner, edge and projector at the root of the C4v characteristic equations.
 """
 function _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
     # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
@@ -522,10 +520,7 @@ function _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
     # gauge-fix projector accordingly
     U = _gauge_fix_c4v_projector(alg, signs, info)
 
-    # get the projector nullspace
-    UL = left_null(U)
-
-    return (; env_fixed, info, C, E, U, UL)
+    return (; env_fixed, info, C, E, U)
 end
 
 function _rrule(
@@ -541,11 +536,11 @@ function _rrule(
 
     env, = leading_boundary(envinit, state, alg; allocator)
 
-    (; env_fixed, info, C, E, U, UL) = _c4v_characteristic_root(state, env, alg, allocator)
+    (; env_fixed, info, C, E, U) = _c4v_characteristic_root(state, env, alg, allocator)
 
     # hand-written pullbacks of the characteristic equations at their root
     F, vjp_env, vjp_state = c4v_characteristic_pullbacks(
-        InfiniteSquareNetwork(state), C, E, U, UL, allocator; projector_alg = alg.projector_alg
+        InfiniteSquareNetwork(state), C, E, U, allocator; projector_alg = alg.projector_alg
     )
 
     # check if characteristic equations are actually satisfied
@@ -557,15 +552,10 @@ function _rrule(
         Δenv, Δinfo = unthunk(_Δenv), unthunk(_Δinfo)
 
         # accumulate adjoints from all corners & edges through the C4vCTMRGEnv constructor
-        ΔC, ΔE = _c4v_env_pullback(Δenv, C, E)
-
-        # apply Hermitian projectors to edge and corner cotangents
-        ΔE = _project_hermitian(ΔE)
-        ΔC = project_hermitian(ΔC)
+        ΔC, ΔE = _c4v_project_cotangents(_c4v_env_pullback(Δenv, C, E)...)
 
         # extract cotangent of the isometry variable and verify that it is trivial
-        ΔU = isa(Δinfo.U, AbstractZero) ? zerovector(U) : unthunk(Δinfo.U)
-        Δu = UL' * ΔU
+        Δu = Δinfo.U isa AbstractZero ? zerovector(U) : _perp_left(U, unthunk(Δinfo.U))
         norm(Δu) < 1.0e4 * alg.tol || @warn "Nonzero Δu cotangent: norm(Δu)=$(norm(Δu))"
 
         # collect cotangents of characteristic equation
