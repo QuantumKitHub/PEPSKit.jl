@@ -4,7 +4,7 @@
 # Krylov iterations only need the environment action, followed by a single state action.
 # Each returned cotangent must outlive the allocator checkpoint and the next application.
 
-"""Enlarge a northwest corner and pull it back with its cotangent written into scratch."""
+"""Return the enlarged northwest corner, its pullback and the cached west edge times corner."""
 function _fp_enlarge(E1, C, E2, O, allocator)
     M = E1 * C
     Q = _enlarge_northwest_corner(M, E2, O, allocator)
@@ -24,10 +24,10 @@ function _fp_enlarge(E1, C, E2, O, allocator)
         wrt === :state && return ZeroTangent(), ZeroTangent(), ZeroTangent(), dO
         return ProjectTo(E1)(dM * C'), ProjectTo(C)(E1' * dM), de, wrt === :env ? ZeroTangent() : dO
     end
-    return Q, back
+    return Q, back, M
 end
 
-"""Cache a north edge and reuse the shared contraction adjoints and scratch allocator."""
+"""Return the compressed north edge, its pullback and the cached partial contraction with the left projector."""
 function _fp_edge(E, PL, PR, O, allocator)
     EPL = contract_EPL(E, PL, O, allocator)
     edge = contract_PREPL(PR, EPL, allocator)
@@ -45,7 +45,7 @@ function _fp_edge(E, PL, PR, O, allocator)
             _release!(allocator, cp, temps)
         end
     end
-    return edge, back
+    return edge, back, EPL
 end
 
 """Cache balanced half-infinite projectors and reuse the retained-subspace SVD adjoint."""
@@ -136,7 +136,7 @@ function _fp_sweep(
     PL, PR = map(p -> p.PL, projectors), map(p -> p.PR, projectors)
     compressed = map(coordinates) do co
         C, corner_back! = _fp_corner(Q[co...], PL[co...], PR[_prev_coordinate(co, nr, nc)...])
-        E, edge_back = _fp_edge(
+        E, edge_back, _ = _fp_edge(
             env.edges[_above(co, nr, nc)...], PL[co...], PR[_left_projector(co, nr, nc)...], O[co...], allocator
         )
         (; C, E, corner_back!, edge_back)
@@ -204,16 +204,38 @@ function _fp_sweep(
     )
     _check_c4v_fp_environment(env)
     O = InfiniteSquareNetwork(state)[1, 1]
-    Q, bQ = _fp_enlarge(env.edges[WEST], env.corners[1], env.edges[NORTH], O, allocator)
+    C, E, Ew = env.corners[1], env.edges[NORTH], env.edges[WEST]
+    Q, bQ, EwC = _fp_enlarge(Ew, C, E, O, allocator)
     H = project_hermitian!(Q)
     nH = norm(H)
     0 < nH < Inf || throw(ArgumentError("C4v FP cannot normalize the enlarged corner. Its norm is $nH."))
     Hn = scale!(H, inv(nH))
     p = _set_decomposition_truncation(alg.projector_alg, truncation_strategy(alg.projector_alg, Hn))
     (D, U, _), factor, frame = _retained_factors(Hn, decomposition_algorithm(p), prepare_frames)
-    Eraw, bE = _fp_edge(env.edges[NORTH], U, U', O, allocator)
+    Eraw, bE, EPL = _fp_edge(E, U, U', O, allocator)
+    """Pull back the edge and Q * U through their shared site contraction on Hermitian variations."""
+    function env_back(ΔC, ΔE, z)
+        cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
+        try
+            dEPL = _temp!(temps, EPL, allocator)
+            dPR = zerovector(U')
+            _prepl_pullback!(dPR, dEPL, ΔE, U', EPL, allocator)
+            # Reflection makes the two edge projector cotangents adjoints of each other.
+            X, next = factor(ΔC / nH, scale!(dPR, 2 / nH)', z, Val(true))
+            dEwC = _eiciepl_pullback!(dEPL, X, EwC, EPL, allocator)
+            de, _, _ = _site_pullback(Val(:edge), dEPL, E, U, O, allocator, Val(false), Val((true, false)))
+            add!(de, _physical_flip_pullback(dEwC * C'))
+            dx = _c4v_project_cotangents(Ew' * dEwC, de)
+            return ZeroTangent(), isnothing(z) ? dx : (dx, next)
+        finally
+            _release!(allocator, cp, temps)
+        end
+    end
     function back((ΔC, ΔE), which::Val{wrt}, z = nothing) where {wrt}
-        de, dl, dr, da = bE(_project_hermitian_pullback(ΔE), which)
+        dE = _project_hermitian_pullback(ΔE)
+        wrt === :env && return env_back(ΔC, dE, z)
+        # State variations need not preserve C4v, so keep both paths for the state pullback.
+        de, dl, dr, da = bE(dE, which)
         # The normalized corner and isometry are invariant under positive scaling of H.
         X, next_frame = factor(
             ΔC / nH, scale!(VI.add!!(dl, dr'), inv(nH)), z, Val(wrt !== :state)
@@ -221,14 +243,11 @@ function _fp_sweep(
         de1, dc, de2, dq = bQ(which) do dH
             project_hermitian!(mul!(dH, X, U'))
         end
-        dp = wrt === :env ? ZeroTangent() : InfinitePEPS(fill(ProjectTo(state.A[1])(da[1] + da[2] + dq[1] + dq[2]), 1, 1))
-        dx = if wrt === :state
-            ZeroTangent()
-        else
-            # The west edge entering the enlarged corner is a flipped copy of the north edge.
-            dc, VI.add!!(VI.add!!(de, de2), _physical_flip_pullback(de1))
-        end
-        return dp, isnothing(z) || wrt === :state ? dx : (dx, next_frame)
+        dp = InfinitePEPS(fill(ProjectTo(state.A[1])(da[1] + da[2] + dq[1] + dq[2]), 1, 1))
+        wrt === :state && return dp, ZeroTangent()
+        # The west edge entering the enlarged corner is a flipped copy of the north edge.
+        dx = _c4v_project_cotangents(dc, VI.add!!(VI.add!!(de, de2), _physical_flip_pullback(de1)))
+        return dp, isnothing(z) ? dx : (dx, next_frame)
     end
     return C4vCTMRGEnv(D, _project_hermitian(Eraw)), back, frame, _c4v_fp_alignment
 end
@@ -248,7 +267,7 @@ function _c4v_fp_alignment(env, reference, signs, allocator)
     corner_back = gauge_back(fix_gauge_corner, env.corners[1], C)
     edge_back = gauge_back(fix_gauge_edge, env.edges[NORTH], E)
     back((dc, de)) = (corner_back(dc), edge_back(de))
-    return back, Δ -> _c4v_env_pullback(Δ, C, E)
+    return back, Δ -> _c4v_project_cotangents(_c4v_env_pullback(Δ, C, E)...)
 end
 
 """Cache the adjoint of frozen relative gauges and differentiable global overlap fixing."""

@@ -263,6 +263,9 @@ function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T
     return _dag!(scale(Δ, one(T) / 2), _physical_flip_pullback(Δ), one(T) / 2, One())
 end
 
+"""Restrict the C4v adjoint operator and its source to Hermitian corner and edge variations."""
+_c4v_project_cotangents(ΔC, ΔE) = project_hermitian(ΔC), _project_hermitian_pullback(ΔE)
+
 function ChainRulesCore.rrule(::typeof(_project_hermitian), E::CTMRGEdgeTensor)
     function back(Δ)
         dE = unthunk(Δ)

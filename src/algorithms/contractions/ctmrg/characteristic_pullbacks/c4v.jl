@@ -20,9 +20,6 @@ function c4v_characteristic_pullbacks(network, C, E, U, allocator; projector_alg
     return F, vjp_env, vjp_state
 end
 
-"""Use the same adjoint projections for the C4v operator and its source since the edge projection need not be self-adjoint."""
-_c4v_project_cotangents(ΔC, ΔE) = project_hermitian(ΔC), _project_hermitian_pullback(ΔE)
-
 """
     _c4v_characteristic_pullback(cache, ΔF, Val(state)) -> (ΔC, ΔE, Δu) or Δstate
 

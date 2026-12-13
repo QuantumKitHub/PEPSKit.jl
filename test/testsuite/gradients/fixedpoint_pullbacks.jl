@@ -66,7 +66,7 @@ function test_sweep_pullback(psi, env, alg, allocator)
 
     if env isa C4vCTMRGEnv
         _, fold = Zygote.pullback(C4vCTMRGEnv, env.corners[1], env.edges[PEPSKit.NORTH])
-        @test gradient_error(project(seed), fold(seed)) < pullback_tol
+        @test gradient_error(project(seed), PEPSKit._c4v_project_cotangents(fold(seed)...)) < pullback_tol
         # Both sweeps use the same edge projection. Its adjoint depends on the symmetry sector.
         e, d = env.edges[PEPSKit.NORTH], seed.edges[PEPSKit.NORTH]
         h = randlike(e)
