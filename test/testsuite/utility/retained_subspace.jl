@@ -7,6 +7,34 @@ function utility_retained_subspace(AT; eigh_alg = :QRIteration)
     return @testset "Retained subspaces ($AT)" begin
         test_retained_subspaces(AT, EighAdjoint; fwd_alg = (; alg = eigh_alg))
         test_retained_subspaces(AT, SVDAdjoint)
+        test_augmented_svd_frames(AT)
+    end
+end
+
+"""Check both Sylvester equations when the discarded subspace fits in the preconditioner."""
+function test_augmented_svd_frames(AT)
+    return @testset "Right-preconditioned SVD frames" begin
+        rng = MersenneTwister(245)
+        L, N = SU2Space(0 => 4, 1 // 2 => 3), SU2Space(0 => 5, 1 // 2 => 2)
+        keep = SU2Space(0 => 2, 1 // 2 => 1)
+        A = adapt(AT, randn(rng, ComplexF64, L ← N))
+        alg = SVDAdjoint(; rrule_alg = (; alg = :TruncPullback))
+        alg = @set alg.fwd_alg = TruncatedAlgorithm(alg.fwd_alg, truncspace(keep))
+        (U, S, Vh, _), back, z = PEPSKit._augmented_frames(copy(A), alg)
+        R = A - U * S * Vh
+        dU, dVh = (adapt(AT, randn(rng, ComplexF64, space(t))) for t in (U, Vh))
+        Cu, Cv = U' * dU, Vh * dVh'
+
+        # With an exact frame inverse, the first update solves the isolated frame system.
+        _, b = back(z, Val(true), dU, dVh, Cu, Cv)
+        _, next = back(b, Val(true), dU, dVh, Cu, Cv)
+        (X, Yh), _ = back(b, Val(false), dU, dVh, Cu, Cv)
+        @test next ≈ b
+        @test X * S - R * Yh' ≈ dU - U * Cu
+        @test Yh' * S - R' * X ≈ dVh' - Vh' * Cv
+
+        # The same truncation splits the degenerate spectrum of the identity.
+        @test_throws "No spectral gap at the SVD cutoff" PEPSKit._augmented_frames(adapt(AT, id(ComplexF64, L)), alg)
     end
 end
 

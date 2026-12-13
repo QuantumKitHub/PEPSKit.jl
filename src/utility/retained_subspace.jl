@@ -192,7 +192,7 @@ _frame_source(dU, U, overlap) = mul!(copy(dU), U, overlap, -1, 1)
 
 """
 Eliminate the left frame from ``X S = L + R Y`` and ``Y S = M + R^† X`` in one application of the outer operator.
-The Krylov vector stores ``Z = Y S`` so the residual is measured in the units of the source.
+The right frame equation returns ``M + R^† X`` in the units of ``Y S``.
 Use the owned projected seeds `L` and `M` as workspace and skip the right equation in the final state pullback.
 """
 function _coupled_step!(Y, R, weights, L, M)
@@ -220,14 +220,44 @@ function _augmented_frames(A, alg::EighAdjoint{F, TruncPullback}) where {F}
     return (D, U, nothing), back, zero(U)
 end
 
-"""Carry the scaled right singular frame in the outer Krylov solve for a truncated SVD."""
+"""
+Approximate the inverse of ``Z ↦ Z - R^† R Z S^{-2}`` by the identity plus a cached low-rank correction.
+In each sector, seed subspace iteration with the rows of ``R`` of largest norm, one per retained singular value.
+"""
+function _svd_frame_correction(R, weights, Vh)
+    V = similar(Vh)
+    factors = similar(R, real(scalartype(R)), space(weights))
+    for c in blocksectors(weights)
+        r, w = block(R, c), diagview(block(weights, c))
+        rows = sortperm(vec(sum(abs2, r; dims = 2)); rev = true)[1:length(w)]
+        Q, _ = qr_compact!(copy(r[rows, :]'))
+        # Two passes of r' * r weight the seed modes by σ⁴, emphasizing discarded modes near the cutoff.
+        # This fixed budget balances preconditioner setup cost against outer Krylov iterations.
+        for _ in 1:2
+            Q, _ = qr_compact!(r' * (r * Q))
+        end
+        _, D, Vt = svd_compact!(r * Q)
+        mul!(block(V, c), Vt, Q')
+        # Each captured mode needs a factor 1 / (1 - q), including the identity.
+        q = abs2.(diagview(D) .* transpose(w))
+        maximum(q) < 1 || throw(ArgumentError("No spectral gap at the SVD cutoff in sector $c."))
+        block(factors, c) .= q ./ (1 .- q)
+    end
+    return Z -> V' * _elementwise_mult(V * Z, factors)
+end
+
+"""Right-precondition the scaled singular frame in the outer Krylov solve for a truncated SVD."""
 function _augmented_frames(A, alg::SVDAdjoint{F, TruncPullback}) where {F}
     U, S, Vh = svd_trunc_no_error(A, alg.fwd_alg)
     residual, weights = _frame_operator!(A, U, S, Vh)
+    correction = _svd_frame_correction(residual, weights, Vh)
     function back(Z, ::Val{update}, dU, dVh, Cu, Cv) where {update}
         left = _frame_source(dU, U, Cu)
         right = update ? _frame_source(dVh', Vh', Cv) : nothing
-        X, Y, next = _coupled_step!(Z * weights, residual, weights, left, right)
+        # Y S = Z + Δ. Subtract Δ from the update so Z - next is the original frame residual.
+        Δ = correction(Z)
+        X, Y, next = _coupled_step!((Z + Δ) * weights, residual, weights, left, right)
+        update && add!(next, Δ, -1)
         return (X, Y'), next
     end
     return (U, S, Vh, nothing), back, zero(Vh')
