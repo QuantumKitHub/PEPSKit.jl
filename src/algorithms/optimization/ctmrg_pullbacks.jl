@@ -185,15 +185,29 @@ function _fp_sweep(
     return result, back, frame, _fp_alignment
 end
 
+"""Check the Hermitian coordinates and edge copies used by the fused C4v pullback."""
+function _check_c4v_fp_environment(env::C4vCTMRGEnv)
+    C, E = env.corners[1], env.edges[NORTH]
+    C ≈ C' || throw(ArgumentError("C4v FP requires a Hermitian fixed-point corner."))
+    E ≈ physical_flip(_dag(E)) ||
+        throw(ArgumentError("C4v FP requires a north edge invariant under Hermitian reflection."))
+    Ew = physical_flip(E)
+    env.edges[EAST] ≈ E && env.edges[SOUTH] ≈ Ew && env.edges[WEST] ≈ Ew ||
+        throw(ArgumentError("C4v FP requires the east edge to equal the north edge and the south and west edges to be its physical flip."))
+    return nothing
+end
+
 """Pull back a C4v eigensweep in the independent corner and north edge coordinates."""
 function _fp_sweep(
         config, state::InfinitePEPS, env::C4vCTMRGEnv, alg::C4vCTMRG{<:C4vEighProjector},
         allocator; prepare_frames = _standalone_frames
     )
+    _check_c4v_fp_environment(env)
     O = InfiniteSquareNetwork(state)[1, 1]
     Q, bQ = _fp_enlarge(env.edges[WEST], env.corners[1], env.edges[NORTH], O, allocator)
     H = project_hermitian!(Q)
     nH = norm(H)
+    0 < nH < Inf || throw(ArgumentError("C4v FP cannot normalize the enlarged corner. Its norm is $nH."))
     Hn = scale!(H, inv(nH))
     p = _set_decomposition_truncation(alg.projector_alg, truncation_strategy(alg.projector_alg, Hn))
     (D, U, _), factor, frame = _retained_factors(Hn, decomposition_algorithm(p), prepare_frames)

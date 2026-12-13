@@ -4,6 +4,8 @@ $(TYPEDEF)
 CTMRG algorithm assuming a C₄ᵥ-symmetric PEPS, i.e. invariance under 90° spatial rotation and
 Hermitian reflection. This requires a single-site unit cell. The projector is obtained from
 `eigh` decomposing the Hermitian enlarged corner.
+The virtual sectors of a PEPS must share a Frobenius–Schur phase so that reflecting an edge twice restores it.
+For SU(2), this permits either all integer or all half-integer virtual spins.
 
 ## Fields
 
@@ -36,8 +38,17 @@ function C4vCTMRG(; kwargs...)
 end
 CTMRG_SYMBOLS[:C4vCTMRG] = C4vCTMRG
 
+"""Check local symmetry, allowing a common ket and bra phase that cancels in the sandwich."""
+_c4v_invariant(O, transformed, atol) = _isapprox_localsandwich(O, transformed; atol)
+function _c4v_invariant(O::PEPSSandwich, transformed, atol)
+    space.(O) == space.(transformed) || return false
+    phase = sign(dot(normalize(ket(O)), ket(transformed)))
+    return _isapprox_localsandwich(_mul_localsandwich(phase, O), transformed; atol)
+end
+
+# Zero absolute tolerance keeps TensorKit's precision-dependent relative tolerance.
 function check_input(
-        ::typeof(leading_boundary), network::InfiniteSquareNetwork, env::C4vCTMRGEnv, alg::C4vCTMRG; atol = 1.0e-10
+        ::typeof(leading_boundary), network::InfiniteSquareNetwork, env::C4vCTMRGEnv, alg::C4vCTMRG; atol = 0
     )
     # check unit cell size
     length(network) == 1 || throw(ArgumentError("C4v CTMRG is only compatible with single-site unit cells."))
@@ -48,21 +59,19 @@ function check_input(
     # check sufficient condition for equality and duality of spaces that we assume
     west_virtualspace(O) == _elementwise_dual(north_virtualspace(O)) ||
         throw(ArgumentError("C4v CTMRG requires south and west virtual space to be the dual of north and east virtual space."))
-    # check rotation invariance of the local tensors, with the exact spaceflips we assume
-    is_rotation_invariant = try
-        _isapprox_localsandwich(O, flip_virtualspace(_rotl90_localsandwich(O), [EAST, WEST]); atol)
-    catch
-        false # _isapprox_localsandwich errors if the symmetry action changes the spaces (e.g. in case of non self-dual irreps)
+    if O isa PEPSSandwich
+        all(t -> 0 < norm(t) < Inf, O) ||
+            throw(ArgumentError("C4v CTMRG requires nonzero PEPS tensors with finite norm."))
+        # Two reflections contribute the ket phase times the conjugate bra phase.
+        allequal(frobenius_schur_phase(c) for t in O for c in sectors(north_virtualspace(t))) ||
+            throw(ArgumentError("C4v CTMRG requires a common Frobenius–Schur phase across virtual sectors. For mixed integer and half-integer SU(2) spins, use SimultaneousCTMRG."))
     end
-    is_rotation_invariant || @warn("The local tensors are not invariant under 90° rotation. In general, C4v CTMRG is not expected to work in this case.")
-    # check the hermitian reflection invariance of the local tensors, with the exact spaceflips we assume
-    is_herm_reflection_invariant = try
-        _isapprox_localsandwich(O, flip_physicalspace(flip_virtualspace(herm_depth(O), [EAST, WEST])); atol)
-    catch
-        false
-    end
-    is_herm_reflection_invariant || @warn("The local tensors are not invariant under hermitian reflection. In general, C4v CTMRG is not expected to work in this case.")
-    # TODO: check compatibility of network and environment spaces in general?
+    rotated = flip_virtualspace(_rotl90_localsandwich(O), [EAST, WEST])
+    _c4v_invariant(O, rotated, atol) ||
+        throw(ArgumentError("The local tensor fails the C4v 90° rotation check. Use a C4v-symmetric input or SimultaneousCTMRG."))
+    reflected = flip_physicalspace(flip_virtualspace(herm_depth(O), [EAST, WEST]))
+    _c4v_invariant(O, reflected, atol) ||
+        throw(ArgumentError("The local tensor fails the C4v Hermitian reflection check. Use a C4v-symmetric input or SimultaneousCTMRG."))
     return nothing
 end
 

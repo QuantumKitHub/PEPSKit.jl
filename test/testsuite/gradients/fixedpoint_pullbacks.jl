@@ -1,11 +1,39 @@
 using Test, LinearAlgebra
-using PEPSKit, TensorKit, Zygote
+using Adapt, PEPSKit, TensorKit, Zygote
 using ..PullbackFixtures: pullback_fixtures, pullback_tol, randlike, gradient_error
 
 function fixedpoint_pullbacks(AT = Vector)
     return @testset "Fixed-point sweep pullbacks ($AT)" verbose = true begin
         pullback_fixtures(AT) do ψ, initial, alg, _
+            PEPSKit.check_input(leading_boundary, InfiniteSquareNetwork(ψ), initial, alg)
             test_sweep_pullback(ψ, initial, alg, PEPSKit.scheduler_allocator(ψ))
+        end
+        @testset "C4v input checks" begin
+            ψ = adapt(AT, InfinitePEPS(randn, ComplexF32, ℂ^2, ℂ^2))
+            env = PEPSKit.initialize_random_c4v_env(ψ, ℂ^4)
+            check = p -> PEPSKit.check_input(leading_boundary, InfiniteSquareNetwork(p), env, C4vCTMRG())
+            @test_throws "nonzero" check(0 * ψ)
+            @test_throws "90° rotation" check(1.0f-14 * ψ)
+            @test_throws "Hermitian reflection" check(symmetrize!(deepcopy(ψ), Rotate()))
+            @test isnothing(check(symmetrize!(ψ, RotateReflect())))
+            C, E = env.corners[1], env.edges[PEPSKit.NORTH]
+            @test isnothing(PEPSKit._check_c4v_fp_environment(env))
+            @test_throws "Hermitian fixed-point corner" PEPSKit._check_c4v_fp_environment(C4vCTMRGEnv(im * C, E))
+            @test_throws "north edge" PEPSKit._check_c4v_fp_environment(C4vCTMRGEnv(C, im * E))
+            env.edges[PEPSKit.WEST] = -env.edges[PEPSKit.WEST]
+            @test_throws "west" PEPSKit._check_c4v_fp_environment(env)
+        end
+        @testset "C4v virtual spin parity" begin
+            χ = SU2Space(0 => 2, 1 => 1)
+            """Check the C4v input conditions for the given physical and virtual spins."""
+            function check_spins(P, V)
+                ψ = adapt(AT, symmetrize!(InfinitePEPS(randn, Float64, P, V), RotateReflect()))
+                env = PEPSKit.initialize_random_c4v_env(ψ, χ)
+                return PEPSKit.check_input(leading_boundary, InfiniteSquareNetwork(ψ), env, C4vCTMRG())
+            end
+            # For uniform half-integer virtual spins the ket and bra signs cancel.
+            @test isnothing(check_spins(SU2Space(2 => 1), SU2Space(1 // 2 => 1)))
+            @test_throws "Frobenius" check_spins(SU2Space(1 // 2 => 1), SU2Space(0 => 1, 1 // 2 => 1))
         end
     end
 end

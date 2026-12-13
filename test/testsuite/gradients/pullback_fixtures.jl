@@ -42,7 +42,7 @@ function pullback_fixtures(check, AT; projectors = (:C4vEighProjector,))
                 U1Space(1 // 2 => 1, -1 // 2 => 1), U1Space(0 => 1, 1 // 2 => 1, -1 // 2 => 1),
                 U1Space(0 => 2, 1 // 2 => 2, -1 // 2 => 2, 1 => 1, -1 => 1), true,
             ),
-            (SU2Space(1 // 2 => 1), SU2Space(0 => 1, 1 // 2 => 1), SU2Space(0 => 2, 1 // 2 => 1, 1 => 1), false),
+            (SU2Space(2 => 1), SU2Space(1 => 1), SU2Space(0 => 2, 1 => 1), false),
         )
         Random.seed!(seed)
         c4v_case(adapt(AT, InfinitePEPS(randn, Float64, P, V)), χ, :C4vEighProjector, can_converge)
