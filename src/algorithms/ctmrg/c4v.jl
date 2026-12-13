@@ -64,14 +64,14 @@ function check_input(
             throw(ArgumentError("C4v CTMRG requires nonzero PEPS tensors with finite norm."))
         # Two reflections contribute the ket phase times the conjugate bra phase.
         allequal(frobenius_schur_phase(c) for t in O for c in sectors(north_virtualspace(t))) ||
-            throw(ArgumentError("C4v CTMRG requires a common Frobenius–Schur phase across virtual sectors. For mixed integer and half-integer SU(2) spins, use SimultaneousCTMRG."))
+            throw(ArgumentError("C4v CTMRG requires a common Frobenius–Schur phase across virtual sectors."))
     end
     rotated = flip_virtualspace(_rotl90_localsandwich(O), [EAST, WEST])
     _c4v_invariant(O, rotated, atol) ||
-        throw(ArgumentError("The local tensor fails the C4v 90° rotation check. Use a C4v-symmetric input or SimultaneousCTMRG."))
+        throw(ArgumentError("C4v CTMRG requires invariance under 90° rotation."))
     reflected = flip_physicalspace(flip_virtualspace(herm_depth(O), [EAST, WEST]))
     _c4v_invariant(O, reflected, atol) ||
-        throw(ArgumentError("The local tensor fails the C4v Hermitian reflection check. Use a C4v-symmetric input or SimultaneousCTMRG."))
+        throw(ArgumentError("C4v CTMRG requires invariance under Hermitian reflection."))
     return nothing
 end
 
