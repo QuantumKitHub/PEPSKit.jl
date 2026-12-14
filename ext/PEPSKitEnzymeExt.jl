@@ -3,7 +3,7 @@ module PEPSKitEnzymeExt
 using PEPSKit, MPSKit, TensorKit
 using PEPSKit: SVDAdjoint, EighAdjoint, QRAdjoint, CTMRGAlgorithm, dtmap, dtmap!!
 using PEPSKit: InfiniteSquareNetwork
-using ChainRulesCore: ignore_derivatives
+using ChainRulesCore: ignore_derivatives, ZeroTangent
 using VectorInterface: add!, One
 using Enzyme
 using Enzyme.EnzymeCore: EnzymeRules
@@ -40,33 +40,29 @@ which will apply operations to each edge/shadow, so for C4v we have to copy the 
 _unshare(env::PEPSKit.AbstractCTMRGEnv) = env
 _unshare(env::PEPSKit.C4vCTMRGEnv) = PEPSKit.C4vCTMRGEnv(env.corners, map(copy, env.edges))
 
-"""
-Shared implementation of the CTMRG fixed-point gradient.
-
-Both the bare `leading_boundary` rule and the `hook_pullback` rule below need the
-same augmented-forward work; they differ only in where the solver algorithm comes
-from.
-"""
 function _leading_boundary_augmented(config, envinit::Annotation, state::Annotation, alg::Const)
-    env, info = MPSKit.leading_boundary(envinit.val, state.val, alg.val)
+    allocator = PEPSKit.scheduler_allocator(state.val)
+    env, info = MPSKit.leading_boundary(envinit.val, state.val, alg.val; allocator)
     env = _unshare(env)
     alg_fixed = PEPSKit._set_fixed_truncation(alg.val)
     alg_gauge = PEPSKit._scrambling_env_gauge(alg.val)
-    env_conv, _ = PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(state.val), env, alg_fixed)
+    env_conv, _ = PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(state.val), env, alg_fixed, allocator)
     shadow = EnzymeRules.needs_shadow(config) ? Enzyme.make_zero((env, info)) : nothing
     denv = isnothing(shadow) ? nothing : shadow[1]
     primal = EnzymeRules.needs_primal(config) ? (env, info) : nothing
-    signs, = PEPSKit.compute_gauge_fix_gauge(env_conv, env, alg_gauge)
-    cache = (env, denv, alg_fixed, signs)
+    signs, = PEPSKit.compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
+    cache = (env, denv, alg_fixed, signs, allocator)
     return primal, shadow, cache
 end
 
+_leading_boundary_reverse!(config, cache, state::Annotation, gradmode::PEPSKit.FixedPointGradient) =
+    _leading_boundary_reverse!(config, cache, state, gradmode.solver_alg)
 function _leading_boundary_reverse!(config, cache, state::Annotation, solver_alg)
-    env, denv, alg_fixed, signs = cache
+    env, denv, alg_fixed, signs, allocator = cache
     env_ref = deepcopy(env)
     function gauge_fixed_iteration(A, x)
-        x′ = PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(A), x, alg_fixed)[1]
-        return PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x′, signs), env_ref)
+        x′ = PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(A), x, alg_fixed, allocator)[1]
+        return PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x′, signs, allocator), env_ref)
     end
     inner_mode = Enzyme.set_runtime_activity(ReverseSplitWithPrimal, config)
     fwd, rev = Enzyme.autodiff_thunk(inner_mode, Const{typeof(gauge_fixed_iteration)}, Duplicated, typeof(state), Duplicated{typeof(env)})
@@ -88,45 +84,73 @@ function _leading_boundary_reverse!(config, cache, state::Annotation, solver_alg
         rev(Const(gauge_fixed_iteration), state_dup, env_dup, tape)
         return dstate, denv_scratch
     end
-    ∂f∂A(x)::typeof(state.val) = vjp(x)[1]
-    ∂f∂x(x)::typeof(env) = vjp(x)[2]
-    ∂A = PEPSKit.fixedpoint_gradient(denv, ∂f∂x, ∂f∂A, denv, solver_alg)
+    ∂f(x)::Tuple{Nothing, typeof(state.val), typeof(env)} = (nothing, vjp(x)...)
+    ∂A = PEPSKit.fixedpoint_gradient(denv, ∂f, denv, solver_alg)
     if !is_inactive(config, state)
         add!(state.dval, ∂A, One(), One())
     end
     return nothing
 end
 
+_leading_boundary_augmented(config, envinit, state, alg, ::PEPSKit.FixedPointGradient) =
+    _leading_boundary_augmented(config, envinit, state, alg)
+function _leading_boundary_augmented(
+        config, envinit::Annotation, state::Annotation, alg::Const, gradmode::PEPSKit.ImplicitGradient
+    )
+    PEPSKit._check_algorithm_combination(alg.val, gradmode)
+    allocator = PEPSKit.scheduler_allocator(state.val)
+    env, info = MPSKit.leading_boundary(envinit.val, state.val, alg.val; allocator)
+    (env′, _), pullback = PEPSKit._implicit_rrule(gradmode, env, state.val, alg.val, allocator)
+    env′ isa typeof(env) || throw(
+        ArgumentError(
+            "the `ImplicitGradient` pullback for $(typeof(alg.val)) returns an environment of type \
+            $(typeof(env′)), not $(typeof(env)), which Enzyme cannot return as the primal"
+        )
+    )
+    # the C4v pullback adds the cotangents of all four edges, so their shadows must not alias
+    env = _unshare(env′)
+    shadow = EnzymeRules.needs_shadow(config) ? Enzyme.make_zero((env, info)) : nothing
+    primal = EnzymeRules.needs_primal(config) ? (env, info) : nothing
+    return primal, shadow, (pullback, shadow)
+end
+
+function _leading_boundary_reverse!(config, cache, state::Annotation, ::PEPSKit.ImplicitGradient)
+    pullback, shadow = cache
+    (isnothing(shadow) || is_inactive(config, state)) && return nothing
+    _, _, ∂A, _ = pullback((shadow[1], (; U = ZeroTangent())))
+    add!(state.dval, ∂A, One(), One())
+    return nothing
+end
+
+_hook_gradmode(alg_rrule) = something(alg_rrule, PEPSKit.FixedPointGradient())
+
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
-        ::Const{typeof(Core.kwcall)},
-        ::Type{RT},
-        kw::Const{<:NamedTuple},
         ::Const{typeof(PEPSKit.hook_pullback)},
+        ::Type{RT},
         ::Const{typeof(MPSKit.leading_boundary)},
         envinit::Annotation,
         state::Annotation,
-        alg::Const{<:CTMRGAlgorithm},
+        alg::Const{<:CTMRGAlgorithm};
+        alg_rrule = nothing,
     ) where {RT}
-    primal, shadow, cache = _leading_boundary_augmented(config, envinit, state, alg)
+    primal, shadow, cache = _leading_boundary_augmented(config, envinit, state, alg, _hook_gradmode(alg_rrule))
     return EnzymeRules.AugmentedReturn(primal, shadow, cache)
 end
 
 function EnzymeRules.reverse(
         config::EnzymeRules.RevConfigWidth{1},
-        ::Const{typeof(Core.kwcall)},
+        ::Const{typeof(PEPSKit.hook_pullback)},
         ::Type{RT},
         cache,
-        kw::Const{<:NamedTuple},
-        ::Const{typeof(PEPSKit.hook_pullback)},
         ::Const{typeof(MPSKit.leading_boundary)},
         envinit::Annotation,
         state::Annotation,
-        alg::Const{<:CTMRGAlgorithm},
+        alg::Const{<:CTMRGAlgorithm};
+        alg_rrule = nothing,
     ) where {RT}
-    solver_alg = something(get(kw.val, :alg_rrule, nothing), PEPSKit.FixedPointGradient()).solver_alg
-    _leading_boundary_reverse!(config, cache, state, solver_alg)
-    return ntuple(Returns(nothing), 6)
+    _leading_boundary_reverse!(config, cache, state, _hook_gradmode(alg_rrule))
+    return ntuple(Returns(nothing), 4)
 end
 
 function EnzymeRules.augmented_primal(
@@ -154,14 +178,6 @@ function EnzymeRules.reverse(
     return ntuple(Returns(nothing), 3)
 end
 
-## dtmap / dtmap!!
-# Every element is differentiated with its own split-mode thunk: the augmented forward pass
-# runs them all (filling `dst`) and keeps `(rev, tape, arg)` per element for the reverse pass.
-# Results are annotated by the element type of `dst`: tensors (CTMRG) are `Duplicated`,
-# scalars (`expectation_value`) `Active`.
-# Thunks are compiled per element type: `src` may be heterogeneous (e.g. the one- and
-# two-site terms of a `LocalOperator`), and a thunk compiled for an abstract element type
-# cannot be called with a concrete annotation.
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         ::Const{typeof(dtmap!!)},
@@ -170,15 +186,11 @@ function EnzymeRules.augmented_primal(
         dst::Annotation{<:AbstractArray},
         src::Annotation{<:AbstractArray},
     ) where {RT, FA <: Annotation}
-    # an immutable scalar element cannot carry a `Duplicated` shadow
     is_inactive(config, src) || !(eltype(src.val) <: Number) ||
         throw(ArgumentError("differentiating `dtmap` over scalar elements is not supported"))
     RA = eltype(dst.val) <: Number ? Active : Duplicated
-    # Propagate the caller's runtime-activity setting into the nested thunks; with static
-    # activity inside and runtime activity outside, contributions are silently dropped.
     mode = Enzyme.set_runtime_activity(ReverseSplitWithPrimal, config)
     thunks = Dict{Any, Any}()
-    # `Any`: the element type depends on runtime activity, and Enzyme needs an inferable tape
     pullbacks = Any[]
     for i in eachindex(src.val)
         arg = is_inactive(config, src) ? Const(src.val[i]) : Duplicated(src.val[i], src.dval[i])
@@ -215,9 +227,6 @@ function EnzymeRules.reverse(
     return (nothing, nothing, nothing)
 end
 
-# Like the primal, allocate the destination (and its shadow) with the element type the
-# primal uses and hand over to `dtmap!!`. If that element type is not concrete, the primal
-# (and `RT`) is not inferable either: return with exactly the type Enzyme expects.
 function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         ::Const{typeof(dtmap)},
@@ -226,7 +235,6 @@ function EnzymeRules.augmented_primal(
         src::Annotation{<:AbstractArray},
     ) where {RT, FA <: Annotation}
     DT = Base.promote_op(f.val, eltype(src.val))
-    # like `tmap`, narrow the element type as far as the elements allow
     isconcretetype(DT) || isempty(src.val) ||
         (DT = mapreduce(x -> Base.promote_op(f.val, typeof(x)), typejoin, src.val))
     dst_dval = similar(src.val, DT)

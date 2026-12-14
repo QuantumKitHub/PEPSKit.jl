@@ -121,7 +121,7 @@ function enzyme_ctmrg_pepo_fixed_point(AT)
         ) do (psi, env2, env3)
             function energ(ψ)
                 n2 = InfiniteSquareNetwork(ψ)
-                env2′, info = leading_boundary(env2, n2, ctm_alg)
+                env2′, info = PEPSKit.hook_pullback(leading_boundary, env2, n2, ctm_alg; alg_rrule = gradient_alg)
                 n3 = InfiniteSquareNetwork(ψ, T)::InfiniteSquareNetwork{
                     Tuple{
                         TensorMap{ComplexF64, ComplexSpace, 1, 4, Vector{ComplexF64}},
@@ -129,7 +129,7 @@ function enzyme_ctmrg_pepo_fixed_point(AT)
                         TensorMap{ComplexF64, ComplexSpace, 2, 4, Vector{ComplexF64}},
                     },
                 }
-                env3′, info = leading_boundary(env3, n3, ctm_alg)
+                env3′, info = PEPSKit.hook_pullback(leading_boundary, env3, n3, ctm_alg; alg_rrule = gradient_alg)
                 PEPSKit.ignore_derivatives() do
                     PEPSKit.update!(env2, env2′)
                     PEPSKit.update!(env3, env3′)
@@ -145,8 +145,9 @@ function enzyme_ctmrg_pepo_fixed_point(AT)
 
         # check energy
         n3_final = InfiniteSquareNetwork(psi_final, T)
-        m = PEPSKit.contract_local_tensor((1, 1, 1), M, n3_final, env3_final)
-        nrm3 = PEPSKit._contract_site((1, 1), n3_final, env3_final)
+        allocator = PEPSKit.default_allocator(psi_final, PEPSKit.SerialScheduler())
+        m = PEPSKit.contract_local_tensor((1, 1, 1), M, n3_final, env3_final, allocator)
+        nrm3 = PEPSKit._contract_site((1, 1), n3_final, env3_final, allocator)
 
         # compare to Monte-Carlo result from https://www.worldscientific.com/doi/abs/10.1142/S0129183101002383
         @test abs(m / nrm3) ≈ 0.667162 rtol = 1.0e-2
