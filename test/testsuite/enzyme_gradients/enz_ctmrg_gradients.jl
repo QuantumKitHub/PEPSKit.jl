@@ -26,7 +26,7 @@ ctmrg_verbosity = 0
 ctmrg_algs = [[:SequentialCTMRG, :SimultaneousCTMRG], [:SequentialCTMRG, :SimultaneousCTMRG]]
 projector_algs = [[:HalfInfiniteProjector, :FullInfiniteProjector], [:HalfInfiniteProjector, :FullInfiniteProjector]]
 svd_rrule_algs = [[:FullPullback, :TruncPullback, :Arnoldi], [:FullPullback, :Arnoldi]]
-gradient_algs = [[nothing, :FixedPointGradient], [:FixedPointGradient]]
+gradient_algs = [[nothing, :ImplicitGradient], [:ImplicitGradient]]
 # the solver only affects the linear solve inside the fixed-point rule, which is
 # already covered by the Zygote tests; one solver suffices to exercise Enzyme here
 gradient_solver_algs = [[:GMRES], [:GMRES]]
@@ -152,11 +152,11 @@ function enzyme_gradients_asymmetric_276(AT)
         Random.seed!(1234)
 
         boundary_alg = PEPSKit.CTMRGAlgorithm(; tol = 1.0e-10)
-        gradient_alg = PEPSKit.GradientAlgorithm(; tol = 5.0e-8)
+        gradient_alg = PEPSKit.GradientAlgorithm(; alg = :ImplicitGradient, tol = 5.0e-8)
 
         function fg((peps, env))
             function energ(ψ)
-                env2, = leading_boundary(env, ψ, boundary_alg)
+                env2, = PEPSKit.hook_pullback(leading_boundary, env, ψ, boundary_alg; alg_rrule = gradient_alg)
                 return cost_function(ψ, env2, H)
             end
             dpeps = zerovector(peps)

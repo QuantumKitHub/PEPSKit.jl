@@ -29,7 +29,7 @@ ctmrg_verbosity = 1
 ctmrg_algs = [[:C4vCTMRG]]
 projector_algs = [[:C4vEighProjector, :C4vQRProjector]]
 decomposition_rrule_algs = [[:FullPullback, :TruncPullback]]
-gradient_algs = [[nothing, :FixedPointGradient, :ImplicitGradient]]
+gradient_algs = [[nothing, :ImplicitGradient]]
 gradient_solver_algs = [[:GeomSum, :ManualIter, :GMRES, :BiCGStab, :Arnoldi]]
 steps = -0.01:0.005:0.01
 
@@ -75,6 +75,10 @@ function enzyme_gradients_c4v(AT)
             if gradient_alg == :ImplicitGradient
                 gradient_solver_alg == :GMRES || continue
                 decomposition_rrule_alg == first(dalgs) || continue
+                # TODO the implicit C4vEigh pullback needs the environment with complex,
+                # non-diagonal corners as its primal. An Enzyme rule cannot change the
+                # primal's type!!!
+                projector_alg == :C4vEighProjector && continue
             end
 
             # check for allowed combinations of projector alg and decomposition rrule alg
