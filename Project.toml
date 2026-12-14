@@ -24,6 +24,7 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 TensorKit = "07d1fe3e-3e46-537d-9eac-e9e13d0d4cec"
 TensorKitTensors = "41b62e7d-e9d1-4e23-942c-79a97adf954b"
+TensorKitManifolds = "11fa318c-39cb-4a83-b1ed-cdc7ba1e3684"
 TensorOperations = "6aa20fa7-93e2-5fca-9bc0-fbd0db3c71a2"
 TupleTools = "9d95972d-f1c8-5527-a6e0-b4b365fa01f6"
 VectorInterface = "409d34a3-91d5-4945-b6ec-7529ddf182d8"
@@ -60,6 +61,7 @@ Random = "1"
 Statistics = "1"
 TensorKit = "0.17.5"
 TensorKitTensors = "0.3.1"
+TensorKitManifolds = "0.8"
 TensorOperations = "5.8.4"
 TupleTools = "1.6.0"
 VectorInterface = "0.4, 0.5, 0.6, 0.7"
@@ -69,4 +71,5 @@ julia = "1.10"
 [sources]
 VectorInterface = {url = "https://github.com/QuantumKitHub/VectorInterface.jl/", rev = "main"}
 TensorKit = {url = "https://github.com/QuantumKitHub/TensorKit.jl/", rev = "ksh/diagonal_mul"}
+TensorKitManifolds = {url = "https://github.com/QuantumKitHub/TensorKitManifolds.jl", rev = "main"}
 KrylovKit = {url = "https://github.com/jutho/KrylovKit.jl/", rev = "master"}
