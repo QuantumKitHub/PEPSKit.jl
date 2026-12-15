@@ -72,19 +72,31 @@ function test_c4v_contractions(n::InfiniteSquareNetwork, env::C4vCTMRGEnv)
         @test rot180(rot180(env)) ≈ env
     end
 
+    @testset "Environment updates" begin
+        @test !(env_ref ≈ env)
+        @test_throws DimensionMismatch PEPSKit.update!(env_ref, env)
+
+        # The reference stores dense corners even when the destination is diagonal.
+        dense = C4vCTMRGEnv(env_ref.corners[1:1, :, :], env_ref.edges)
+        dest = @inferred similar(env)
+        @inferred PEPSKit.update!(dest, dense)
+        @test dest ≈ env
+    end
+
     @testset "VectorInterface" begin
         α, β = randn(stype), randn(stype)
         @test norm(env)^2 ≈ norm(only(env.corners))^2 + sum(e -> norm(e)^2, env.edges)
         @test inner(env, env) ≈ norm(env)^2
         @test norm(env)^2 ≈ norm(env_ref)^2 - 3 * norm(only(env.corners))^2
         @test norm(scale(env, α)) ≈ abs(α) * norm(env)
-        @test scale(env, α) ≈ α * env
-        @test add(env, env, α, β) ≈ (α + β) * env
+        @test (@inferred scale(env, α)) ≈ α * env
+        @test (@inferred add(env, env, α, β)) ≈ (α + β) * env
         @test env + env ≈ 2 * env
         @test norm(env - env) ≈ 0 atol = 1.0e-12
-        z = zerovector(env)
+        z = @inferred zerovector(env)
         @test typeof(z) == typeof(env)
         @test norm(z) == 0
+        @test scalartype(@inferred zerovector(env, ComplexF32)) === ComplexF32
         a = real(α)
         add!(z, env, a, one(a))
         @test z ≈ a * env
@@ -139,6 +151,11 @@ function test_c4v_ctmrg_contractions(AT, P, V, Venv)
         env = C4vCTMRGEnv(randn, stype, peps, Venv)
 
         test_c4v_contractions(n, env)
+
+        # Exercise the constructor's edge storage directly, since zerovector allocates new edges.
+        expected = 2 * env
+        scale!(env, 2)
+        @test env ≈ expected
     end
 
     @testset "C4v PartitionFunction contractions" begin
@@ -157,7 +174,7 @@ function test_c4v_ctmrg_contractions(AT, P, V, Venv)
         env₀ = initialize_random_c4v_env(peps, Venv)
         for projector_alg in (:C4vEighProjector, :C4vQRProjector)
             alg = C4vCTMRG(; projector_alg)
-            env, = PEPSKit.ctmrg_iteration(n, env₀, alg, allocator)
+            env, = PEPSKit.ctmrg_iteration(n, env₀, PEPSKit.fix_spaces(alg, env₀), allocator)
             @test env isa C4vCTMRGEnv
             test_c4v_contractions(n, env)
         end

@@ -193,7 +193,8 @@ function C4vCTMRGEnv(
     ) where {T, T′, S, N}
     corners = fill(corner, 1, 1, 1)
     edge_SW = physical_flip(edge)
-    edges = reshape([edge, edge, edge_SW, edge_SW], (4, 1, 1))
+    # make all four edges have independent storage
+    edges = reshape([edge, copy(edge), edge_SW, copy(edge_SW)], (4, 1, 1))
     return C4vCTMRGEnv(corners, edges)
 end
 

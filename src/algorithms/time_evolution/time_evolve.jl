@@ -66,6 +66,10 @@ function _timeevol_sanity_check(
         @assert size(ψ₀, 3) == 1 "PEPO to be time evolved should have only one layer."
     end
     @assert Pspaces == physicalspace(ψ₀) "Physical spaces of `ψ₀` do not match `Pspaces`."
+    if hasfield(typeof(alg), :trunc) && alg.trunc isa SiteDependentTruncation
+        size(alg.trunc, 1) == 2 ||
+            throw(ArgumentError("Time evolution requires site-dependent truncations on PEPS or PEPO bonds (2 × rows × cols)."))
+    end
     if hasfield(typeof(alg), :purified) && !alg.purified
         @assert ψ₀ isa InfinitePEPO "alg.purified = false is only applicable to PEPO."
     end

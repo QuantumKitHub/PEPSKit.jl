@@ -207,26 +207,31 @@ Evaluating the gradient of the cost function for CTMRG:
 - With explicit evaluation of the geometric sum, the gradient is computed by differentiating the cost function with the environment kept fixed, and then manually adding the gradient contributions from the environments.
 =#
 
-_scrambling_env_gauge(::CTMRGAlgorithm) = ScramblingEnvGauge()
-
-function _set_fixed_truncation(alg::CTMRGAlgorithm)
-    alg_fixed = @set alg.projector_alg = _set_truncation(alg.projector_alg, FixedSpaceTruncation())
-    return alg_fixed
+"""Keep the boundary spaces fixed during differentiation."""
+function _set_fixed_truncation(alg::CTMRGAlgorithm, env)
+    return @set alg.projector_alg = _set_truncation(alg.projector_alg, _fixedspace_truncation(env))
 end
 
 """Fix the boundary spaces and select the retained-subspace pullback for a differentiation sweep."""
-function _fp_algorithm(alg::CTMRGAlgorithm)
-    fixed = _set_fixed_truncation(alg)
+function _fp_algorithm(alg::CTMRGAlgorithm, env)
+    fixed = _set_fixed_truncation(alg, env)
     p = fixed.projector_alg
     p isa Union{C4vEighProjector, HalfInfiniteProjector, FullInfiniteProjector} || return fixed
     return @set fixed.projector_alg.decomposition_alg.rrule_alg = RetainedSubspace(p.decomposition_alg.rrule_alg)
 end
 
-"""Allow full Hermitian corner variations in the eigenprojector fixed-point solve."""
-_fp_environment(env, projector) = env
-function _fp_environment(env::C4vCTMRGEnv, ::C4vEighProjector)
+"""Allow full Hermitian corner variations in both eigenprojector boundary pullbacks."""
+_gradient_environment(env, projector) = env
+function _gradient_environment(env::C4vCTMRGEnv, ::C4vEighProjector)
     corners = map(c -> _dense_core(env.edges[NORTH], c), env.corners)
-    return C4vCTMRGEnv(corners, env.edges)
+    return _rebuild_env(env, corners, env.edges)
+end
+
+"""Fill untouched corner and edge cotangents with zeros before the boundary solve."""
+function _boundary_source(d, env)
+    d isa AbstractCTMRGEnv{<:AbstractTensorMap, <:AbstractTensorMap} && return d
+    materialize(dx, x) = _iszero_tangent(dx) ? zerovector(x) : unthunk(dx)
+    return _rebuild_env(env, map(materialize, d.corners, env.corners), map(materialize, d.edges, env.edges))
 end
 
 # compute the CTMRG gradient through fixed-point differentiation
@@ -241,23 +246,22 @@ function _rrule(
     )
     _check_algorithm_combination(alg, gradmode)
 
-    env_converged, info = leading_boundary(envinit, state, alg; allocator)
-    env = _fp_environment(env_converged, alg.projector_alg)
-    alg_fixed = _fp_algorithm(alg)
+    boundary, info = leading_boundary(envinit, state, alg; allocator)
+    env = _gradient_environment(boundary, alg.projector_alg)
+    fixed = _fp_algorithm(alg, env)
     prepare_frames = gradmode.solver_alg isa KrylovKit.KrylovAlgorithm ? _augmented_frames : _standalone_frames
-    env_conv, sweep_back, frame, alignment = _fp_sweep(config, state, env, alg_fixed, allocator; prepare_frames)
+    raw, sweep_back, frame, alignment = _fp_sweep(config, state, env, fixed, prepare_frames, allocator)
 
-    # Only the gauge search needs unit edges. In the aligned sweep the norm cancels
-    # between the tensor and its reference overlap, so use the raw output for both.
-    gauge_env = typeof(env_conv)(env_conv.corners, normalize.(env_conv.edges))
-    signs = compute_relative_phases(gauge_env, env, _scrambling_env_gauge(alg), allocator)
-    align_back, project_source = alignment(env_conv, env, signs, allocator)
+    # Only the gauge search needs unit edges. The norms cancel during overlap normalization.
+    gauge_env = _rebuild_env(raw, raw.corners, normalize.(raw.edges))
+    gauges = compute_bond_gauges(gauge_env, env, ScramblingEnvGauge(), allocator)
+    align_back, project_source = alignment(raw, env, gauges, allocator)
     function ∂f(y, which)
         isnothing(frame) && return sweep_back(align_back(y), which)
         return sweep_back(align_back(y[1]), which, y[2])
     end
 
-    function leading_boundary_fixed_pullback((Δenv′, Δinfo))
+    function leading_boundary_fixed_pullback((Δenv′, _))
         Δenv = unthunk(Δenv′)
         Δenv isa AbstractZero && return NoTangent(), ZeroTangent(), Δenv, NoTangent()
         # evaluate the fixed-point gradient
@@ -420,11 +424,12 @@ _default_solver_alg(::Type{<:ImplicitGradient}) = Defaults.gradient_implicit_sol
 _select_solver_alg_symbol(::Type{<:ImplicitGradient}, solver_alg) =
     IMPLICIT_SOLVER_SYMBOLS[solver_alg]
 
-function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vEighProjector}, signs, info)
-    return info.V * signs[1]'
+"""Express the retained C4v projector in the input gauge of the sweep."""
+function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vEighProjector}, gauges, info)
+    return info.V * gauges[1]'
 end
-function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vQRProjector}, signs, info)
-    return info.Q * signs[1]'
+function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vQRProjector}, gauges, info)
+    return info.Q * gauges[1]'
 end
 
 function _check_algorithm_combination(::SequentialCTMRG, ::ImplicitGradient)
@@ -498,86 +503,65 @@ function characteristic_residual_norms(::C4vQRProjector, F, C)
     return norm(F1), norm(F2), norm(F3 * C)
 end
 
-## C4vCTMRG gradient through implicit differentiation
-
-"""
-    _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
-        -> (; env_fixed, info, C, E, U)
-
-Return the gauge-fixed environment, corner, edge and projector at the root of the C4v characteristic equations.
-"""
-function _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
-    # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
-    alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
-    alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
-    env_fixed = fix_phases(env_conv, signs, corner_phases, edge_phases, allocator)
-
-    # NOTE: explicitly keeping corner non-diagonal and (possibly) complex, for use in the backwards pass
-    C, E = env_fixed.corners[NORTHWEST, 1, 1], env_fixed.edges[NORTH, 1, 1]
-
-    # gauge-fix projector accordingly
-    U = _gauge_fix_c4v_projector(alg, signs, info)
-
-    return (; env_fixed, info, C, E, U)
-end
-
 function _rrule(
         gradmode::ImplicitGradient,
         config::RuleConfig,
         ::typeof(MPSKit.leading_boundary),
-        envinit::C4vCTMRGEnv,
+        envinit::AbstractCTMRGEnv,
         state,
-        alg::C4vCTMRG;
+        alg::CTMRGAlgorithm;
         allocator = scheduler_allocator(state)
     )
     _check_algorithm_combination(alg, gradmode)
+    env, info = leading_boundary(envinit, state, alg; allocator)
+    residuals, vjp_env, vjp_state, source = _implicit_setup(state, env, alg, allocator)
+    any(residuals .> 1.0e2 * alg.tol) &&
+        @warn "Characteristic equations not satisfied, still using the gradient: $residuals"
 
-    env, = leading_boundary(envinit, state, alg; allocator)
+    function leading_boundary_implicit_pullback((Δenv′, _))
+        Δenv = unthunk(Δenv′)
+        Δenv isa AbstractZero && return NoTangent(), ZeroTangent(), Δenv, NoTangent()
+        Δy = source(Δenv)
+        Δstate = implicit_gradient(Δy, vjp_env, vjp_state, Δy, gradmode.solver_alg)
+        return NoTangent(), ZeroTangent(), Δstate, NoTangent()
+    end
+    return (_gradient_environment(env, alg.projector_alg), info), leading_boundary_implicit_pullback
+end
 
-    (; env_fixed, info, C, E, U) = _c4v_characteristic_root(state, env, alg, allocator)
+"""Compute the projector factors and bond gauges of a fixed-space sweep at the boundary."""
+function _characteristic_sweep(state, env, alg::CTMRGAlgorithm, allocator)
+    fixed = _set_fixed_truncation(alg, env)
+    next, factors = ctmrg_iteration(InfiniteSquareNetwork(state), env, fixed, allocator)
+    gauges = compute_bond_gauges(next, env, ScramblingEnvGauge(), allocator)
+    return next, factors, gauges
+end
 
-    # hand-written pullbacks of the characteristic equations at their root
+## C4vCTMRG gradient through implicit differentiation
+
+"""Express the retained C4v isometry and output tensors in the boundary gauge."""
+function _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
+    next, factors, gauges = _characteristic_sweep(state, env, alg, allocator)
+    aligned = gauge_fix(next, env, gauges, allocator)
+    C, E = only(aligned.corners), aligned.edges[NORTH]
+    U = _gauge_fix_c4v_projector(alg, gauges, factors)
+    return (; C, E, U)
+end
+
+"""Prepare the characteristic pullbacks and fold the C4v boundary cotangent into one corner and edge."""
+function _implicit_setup(state, env, alg::C4vCTMRG, allocator)
+    (; C, E, U) = _c4v_characteristic_root(state, env, alg, allocator)
     F, vjp_env, vjp_state = c4v_characteristic_pullbacks(
         InfiniteSquareNetwork(state), C, E, U, allocator; projector_alg = alg.projector_alg
     )
-
-    # check if characteristic equations are actually satisfied
-    F_nrms = characteristic_residual_norms(alg.projector_alg, F, C)
-    any(F_nrms .> 1.0e2 * alg.tol) &&
-        @warn "Characteristic equations not satisfied, still using the gradient: $F_nrms"
-
-    function leading_boundary_implicit_pullback((_Δenv, _Δinfo))
-        Δenv, Δinfo = unthunk(_Δenv), unthunk(_Δinfo)
-
-        # accumulate adjoints from all corners & edges through the C4vCTMRGEnv constructor
+    """Fold symmetry-related edges and seed the internal isometry with zero."""
+    function source(Δenv)
         ΔC, ΔE = _c4v_project_cotangents(_c4v_env_pullback(Δenv, C, E)...)
-
-        # extract cotangent of the isometry variable and verify that it is trivial
-        Δu = Δinfo.U isa AbstractZero ? zerovector(U) : _perp_left(U, unthunk(Δinfo.U))
-        norm(Δu) < 1.0e4 * alg.tol || @warn "Nonzero Δu cotangent: norm(Δu)=$(norm(Δu))"
-
-        # collect cotangents of characteristic equation
-        Δy = (ΔC, ΔE, Δu)
-
-        # evaluate the implicit gradient
-        Δstate = implicit_gradient(Δy, vjp_env, vjp_state, Δy, gradmode.solver_alg)
-
-        return NoTangent(), ZeroTangent(), Δstate, NoTangent()
+        return ΔC, ΔE, zerovector(U)
     end
-
-    # HACK: return gauge-fixed environment with potentially non-diagonal and complex corners
-    # this ensures that backpropagation through any subsequent observable evaluations will
-    # give non-diagonal and complex corner adjoints, which is required for root
-    # differentiation to work here
-    # NOTE: this very bad practice, since the return type here is manifestly different from
-    # what you would get from a regular forward run without differentiation
-    return (env_fixed, info), leading_boundary_implicit_pullback
+    return characteristic_residual_norms(alg.projector_alg, F, C), vjp_env, vjp_state, source
 end
 
-
-## CTMRG gradient through implicit differentiation
+## Half-infinite CTMRG gradient through implicit differentiation
 
 """Remove the inverse-root weights from normalized corners and edges."""
 remove_inverse_roots(C::CornerTensors, E::EdgeTensors, S::CornerTensors) =
@@ -596,7 +580,7 @@ function _absorb_roots(C, E, roots)
         return roots[co′...] * C[co...] * roots[co...]
     end
     E′ = map(coordinates) do co
-        co′ = _edge_sinv_indices(co, nrows, ncols)
+        co′ = _left_projector(co, nrows, ncols)
         return absorb_left_right(E[co...], roots[co′...], roots[co...])
     end
     return normalize.(C′), normalize.(E′)
@@ -633,7 +617,7 @@ function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
         isnothing(Δy) && return zerovector(E[co...])
         # E′ = normalize(absorb_right(absorb_left(E, L), R)),
         # absorb_right(M, R) = M * twistdual(R, 1)
-        co′ = _edge_sinv_indices(co, nrows, ncols)
+        co′ = _left_projector(co, nrows, ncols)
         L = isqS[co′...]
         R = isqS[co...]
         M = absorb_left(E[co...], L)
@@ -648,103 +632,29 @@ function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
     return ΔC, ΔE, ΔS
 end
 
-# unit cell indices for absorbing square roots of S or S⁻¹ into corners and edges
-function _edge_sinv_indices(coordinate, nrows, ncols)
-    dir, r, c = coordinate
-    r, c = if dir == NORTH
-        r, _prev(c, ncols)
-    elseif dir == EAST
-        _prev(r, nrows), c
-    elseif dir == SOUTH
-        r, _next(c, ncols)
-    elseif dir == WEST
-        _next(r, nrows), c
-    end
-    return (dir, r, c)
-end
-
-"""
-    _halfinfinite_characteristic_root(state, env, alg::SimultaneousCTMRG, allocator)
-        -> (; info, C̃, Ẽ, s, U, V, is)
-
-The root of the half-infinite characteristic equations at the converged environment `env`: the
-corners `C̃` and edges `Ẽ` with the inverse roots of the singular values removed, the singular
-values `s` and their inverses `is`, and the gauge-fixed isometries `U` and `V`.
-"""
+"""Align the half-infinite isometries and remove inverse-root weights from the boundary."""
 function _halfinfinite_characteristic_root(state, env, alg::SimultaneousCTMRG, allocator)
-    # gauge-fix SVD isometries
-    alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    signs, = compute_gauge_fix_gauge(env_conv, env, ScramblingEnvGauge(), allocator)
-    S = normalize.(info.S)
-    U, V = fix_relative_phases(info.U, info.V, signs, allocator)
-
-    # pretend the singular values matrices are just arbitrary complex tensors
-    s = map(S) do s
-        dst = similar(s, scalartype(state), space(s)) # TensorMap
-        return copy!(dst, s)
-    end
-
-    # remove the inverse square roots here to obtain modified corners and edges
+    _, factors, gauges = _characteristic_sweep(state, env, alg, allocator)
+    S = normalize.(factors.S)
+    U, V = apply_bond_gauges(factors.U, factors.V, gauges, allocator)
+    # Undo the last absorption and allow dense variations of the singular blocks.
     C̃, Ẽ = remove_inverse_roots(env.corners, env.edges, S)
-    # which is fine as long as we pretend we did the absorption as the last step in the
-    # forward pass, and then explicitly backpropagate through that in the pullback here
-    is = sdiag_pow.(s, -1) # also treat them as general complex tensors
-
-    return (; info, C̃, Ẽ, s, U, V, is)
+    s = map(σ -> copy!(similar(σ, scalartype(state), space(σ)), σ), S)
+    is = sdiag_pow.(s, -1)
+    return (; C̃, Ẽ, s, U, V, is)
 end
 
-# characteristic equation for asymmetric simultaneous CTMRG with generic unit cells and sparse SVD,
-# i.e. where computation of the pullback requires solving a Sylvester equation for dU and dV
-function PEPSKit._rrule(
-        gradmode::ImplicitGradient,
-        config::RuleConfig,
-        ::typeof(MPSKit.leading_boundary),
-        envinit::AbstractCTMRGEnv,
-        state,
-        alg::SimultaneousCTMRG{<:HalfInfiniteProjector};
-        allocator = scheduler_allocator(state)
-    )
-    env, = leading_boundary(envinit, state, alg; allocator)
-
-    (; info, C̃, Ẽ, s, U, V, is) = _halfinfinite_characteristic_root(state, env, alg, allocator)
-
-    # variables of the characteristic equations, living in the full projector spaces and
-    # constrained to the orthogonal complements of the isometries inside the characteristic
-    # equations
-    u = zerovector.(U)
-    v = zerovector.(V)
-
-    # hand-written pullbacks of the characteristic equations at their root
+"""Prepare the half-infinite pullbacks and undo inverse-root absorption on the boundary cotangent."""
+function _implicit_setup(state, env, alg::SimultaneousCTMRG{<:HalfInfiniteProjector}, allocator)
+    (; C̃, Ẽ, s, U, V, is) = _halfinfinite_characteristic_root(state, env, alg, allocator)
     F, vjp_env, vjp_state = halfinfinite_characteristic_pullbacks(
         InfiniteSquareNetwork(state), C̃, Ẽ, s, U, V, is, allocator
     )
-
-    # check if characteristic equations are actually satisfied
-    F_nrms = characteristic_residual_norms(alg.projector_alg, F, s)
-    any(F_nrms .> 1.0e2 * alg.tol) &&
-        @warn "Characteristic equations not satisfied, still using the gradient: $F_nrms"
-
-    function leading_boundary_characteristic_pullback((_Δenv, _Δinfo))
-        # unpack incoming cotangents
-        Δenv = unthunk(_Δenv)
-
-        # apply pullback of the dummy inverse root absorption to get adjoints of modified
-        # corners and edges and singular values
-        ΔC̃, ΔẼ, Δs = absorb_inverse_roots_pullback(Δenv.corners, Δenv.edges, C̃, Ẽ, s, allocator)
-
-        # U and V should have zero cotangents
-        Δu = zerovector.(u)
-        Δv = zerovector.(v)
-
-        # collect cotangents of characteristic equation
-        Δy = (ΔC̃, ΔẼ, Δu, Δs, Δv)
-
-        # evaluate the implicit gradient
-        Δstate = implicit_gradient(Δy, vjp_env, vjp_state, Δy, gradmode.solver_alg)
-
-        return NoTangent(), ZeroTangent(), Δstate, NoTangent()
+    """Pull the boundary source back to the unweighted corner, edge and singular blocks."""
+    function source(Δ)
+        Δenv = _boundary_source(Δ, env)
+        ΔC, ΔE, Δs = absorb_inverse_roots_pullback(Δenv.corners, Δenv.edges, C̃, Ẽ, s, allocator)
+        return ΔC, ΔE, zerovector.(U), Δs, zerovector.(V)
     end
-
-    return (env, info), leading_boundary_characteristic_pullback
+    return characteristic_residual_norms(alg.projector_alg, F, s), vjp_env, vjp_state, source
 end

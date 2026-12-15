@@ -40,20 +40,22 @@ end
 
 """Compare the cached fixed-point sweep and its gauge alignment with independent AD pullbacks."""
 function test_sweep_pullback(psi, env, alg, allocator)
-    env = PEPSKit._fp_environment(env, alg.projector_alg)
-    fixed = PEPSKit._fp_algorithm(alg)
-    actual, back, _, alignment = PEPSKit._fp_sweep(Zygote.ZygoteRuleConfig(), psi, env, fixed, allocator)
+    env = PEPSKit._gradient_environment(env, alg.projector_alg)
+    fixed = PEPSKit._fp_algorithm(alg, env)
+    actual, back, _, alignment = PEPSKit._fp_sweep(
+        Zygote.ZygoteRuleConfig(), psi, env, fixed, PEPSKit._standalone_frames, allocator
+    )
     expected, reference = Zygote.pullback(psi, env) do p, x
         first(PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(p), x, fixed, allocator))
     end
     @test typeof(actual)(normalize.(actual.corners), normalize.(actual.edges)) ≈ expected rtol = pullback_tol
     seed = typeof(actual)(randlike(actual.corners), randlike(actual.edges))
-    signs = map(e -> randisometry(storagetype(e), space(e, 1) ← space(e, 1)), actual.edges)
-    env isa C4vCTMRGEnv && fill!(signs, first(signs)) # one shared C4v gauge
+    gauges = map(e -> randisometry(storagetype(e), space(e, 1) ← space(e, 1)), actual.edges)
+    env isa C4vCTMRGEnv && fill!(gauges, first(gauges)) # one shared C4v gauge
     # Compare the raw sweep followed by overlap fixing to AD through the normalized sweep.
-    align(x) = PEPSKit.fix_global_phases(PEPSKit.fix_relative_phases(x, signs, allocator), env)
+    align(x) = PEPSKit.gauge_fix(x, env, gauges, allocator)
     _, align_ref = Zygote.pullback(align, expected)
-    align_back, project = alignment(actual, env, signs, allocator)
+    align_back, project = alignment(actual, env, gauges, allocator)
     b = align_back(project(seed))
     dp, dx = back(b, Val(:both))
     rp, rx = reference(only(align_ref(seed)))

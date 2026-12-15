@@ -45,7 +45,8 @@ end
 """
     ctmrg_iteration(network, env, alg::CTMRGAlgorithm, allocator) -> env′, info
 
-Perform a single CTMRG iteration in which all directions are being grown and renormalized.
+Perform a single CTMRG iteration in which all directions are grown and renormalized.
+For fixed spaces, resolve the algorithm once with `fix_spaces(alg, env)` before iterating.
 """
 function ctmrg_iteration(network, env, alg::CTMRGAlgorithm, allocator) end
 
@@ -78,7 +79,8 @@ supplied via the keyword arguments or directly as an [`CTMRGAlgorithm`](@ref) st
 ### Projector algorithm
 
 * `trunc::Union{TruncationStrategy,NamedTuple}=(; alg::Symbol=:$(Defaults.trunc))` : Truncation strategy for the projector computation, which controls the resulting virtual spaces. Here, `alg` can be one of the following:
-    - `:FixedSpaceTruncation` : Keep virtual spaces fixed during projection
+    - `:FixedSpaceTruncation` keeps the virtual spaces of the initial environment.
+    - `:SiteDependentTruncation` uses a `4 × rows × cols` array of bond truncations supplied as `η` for simultaneous or sequential updates.
     - `:notrunc` : No singular values are truncated and the performed SVDs are exact
     - `:truncerror` : Additionally supply error threshold `η`; truncate such that the 2-norm of the truncated values is smaller than `η`
     - `:truncrank` : Additionally supply truncation dimension `η`; truncate to the maximal virtual dimension of `η`
@@ -110,6 +112,7 @@ function leading_boundary(
         allocator = scheduler_allocator(network)
     )
     check_input(leading_boundary, network, env₀, alg)
+    fixed = fix_spaces(alg, env₀)
     log = ignore_derivatives(() -> MPSKit.IterLog("CTMRG"))
     return with_verbosity(; alg.verbosity) do
         env = deepcopy(env₀)
@@ -122,7 +125,7 @@ function leading_boundary(
         converged = false
         for iter in 1:(alg.maxiter)
             env_prev = env
-            env, info_iter = ctmrg_iteration(network, env, alg, allocator)
+            env, info_iter = ctmrg_iteration(network, env, fixed, allocator)
             η, CS, TS = calc_convergence_lazy(env, env_prev, CS, TS, alg; exact = iter == alg.maxiter)
 
             if η ≤ alg.tol && iter ≥ alg.miniter
@@ -153,7 +156,15 @@ end
 
 Check compatibility of a given network and environment with a specified CTMRG algorithm.
 """
-function check_input(::typeof(leading_boundary), network, env, alg::CTMRGAlgorithm) end
+function check_input(::typeof(leading_boundary), network, env, alg::CTMRGAlgorithm)
+    trunc = alg.projector_alg.trunc
+    if trunc isa SiteDependentTruncation
+        size(trunc) == size(env) || throw(
+            DimensionMismatch("The truncation array must have the same size as the environment. Expected $(size(env)), got $(size(trunc)).")
+        )
+    end
+    return nothing
+end
 @non_differentiable check_input(args...)
 
 # custom CTMRG logging

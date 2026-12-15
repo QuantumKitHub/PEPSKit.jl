@@ -1,3 +1,8 @@
+# TODO: handle composite strategies that combine `truncspace` with another criterion on the same bond.
+"""Flip the target space when a bond reverses orientation and leave other truncation strategies unchanged."""
+_flip_trunc(t::TruncationStrategy) = t
+_flip_trunc(t::TruncationSpace) = truncspace(flip(t.space)'; t.by, t.rev)
+
 """
 $(TYPEDEF)
 
@@ -9,29 +14,31 @@ struct FixedSpaceTruncation <: TruncationStrategy end
 """
 $(TYPEDEF)
 
-SVD truncation strategy specified for each nearest neighbor bond 
-in `InfinitePEPS`, `InfinitePEPO`:
-- `trunc[1, r, c]` applies to the x-bond between `[r, c]` and `[r, c+1]`.
-    If it is a `TruncationSpace`, the space refers to the east domain of
-    `[r, c]` or its `flip`, whichever is non-dual.
-- `trunc[2, r, c]` applies to the y-bond between `[r, c]` and `[r-1, c]`.
-    If it is a `TruncationSpace`, the space refers to the north domain of
-    `[r, c]` or its `flip`, whichever is non-dual.
+Specify a truncation strategy for each bond of the unit cell.
+
+For an `InfinitePEPS` or `InfinitePEPO`, use an array of size `2 × rows × cols`.
+- `trunc[1, r, c]` applies to the east bond from `[r, c]` to `[r, c + 1]`.
+- `trunc[2, r, c]` applies to the north bond from `[r, c]` to `[r - 1, c]`.
+
+For a `CTMRGEnv` with `SimultaneousCTMRG` or `SequentialCTMRG`, use an array of size `4 × rows × cols`.
+Each `trunc[dir, r, c]` applies to the first virtual space of `env.edges[dir, r, c]`.
+
+For a `TruncationSpace`, specify the nondual orientation of the corresponding bond space, using `flip` if needed.
 """
 struct SiteDependentTruncation{T <: TruncationStrategy} <: TruncationStrategy
     truncs::Array{T, 3}
 
     function SiteDependentTruncation(truncs::Array{T, 3}) where {T}
-        # TODO: generalize it to CTMRGEnv
-        size(truncs, 1) != 2 && throw(
+        size(truncs, 1) in (2, 4) || throw(
             DimensionMismatch(
-                "The first dimension of `truncs` must have a size of 2. Got $(size(truncs, 1))."
+                "The first dimension of `truncs` must have a size of 2 (PEPS bonds) or 4 (environment bonds). Got $(size(truncs, 1))."
             )
         )
         return new{T}(truncs)
     end
 end
 
+Base.size(trunc::SiteDependentTruncation, args...) = size(trunc.truncs, args...)
 Base.@propagate_inbounds Base.getindex(trunc::SiteDependentTruncation, I...) =
     periodic_getindex(trunc, trunc.truncs, I)
 
@@ -73,36 +80,24 @@ function truncation_strategy(
 end
 
 # rotation of SiteDependentTruncation
-# (similar to rotation of SUWeight)
+# (similar to rotation of SUWeight or CTMRGEnv)
+
 function _rotl90_trunc_x(trunc_x::AbstractMatrix{<:TruncationStrategy})
     trunc_y = rotl90(trunc_x)
     return trunc_y
 end
 function _rotr90_trunc_x(trunc_x::AbstractMatrix{<:TruncationStrategy})
     trunc_y = circshift(rotr90(trunc_x), (1, 0))
-    for (i, t) in enumerate(trunc_y)
-        if t isa TruncationSpace
-            trunc_y[i] = truncspace(flip(t.space)')
-        end
-    end
-    return trunc_y
+    return map!(_flip_trunc, trunc_y, trunc_y)
 end
 function _rot180_trunc_x(trunc_x::AbstractMatrix{<:TruncationStrategy})
     trunc_x_ = circshift(rot180(trunc_x), (0, -1))
-    for (i, t) in enumerate(trunc_x_)
-        trunc_x_[i] = truncspace(flip(t.space)')
-    end
-    return trunc_x_
+    return map!(_flip_trunc, trunc_x_, trunc_x_)
 end
 
 function _rotl90_trunc_y(trunc_y::AbstractMatrix{<:TruncationStrategy})
     trunc_x = circshift(rotl90(trunc_y), (0, -1))
-    for (i, t) in enumerate(trunc_x)
-        if t isa TruncationSpace
-            trunc_x[i] = truncspace(flip(t.space)')
-        end
-    end
-    return trunc_x
+    return map!(_flip_trunc, trunc_x, trunc_x)
 end
 function _rotr90_trunc_y(trunc_y::AbstractMatrix{<:TruncationStrategy})
     trunc_x = rotr90(trunc_y)
@@ -110,25 +105,30 @@ function _rotr90_trunc_y(trunc_y::AbstractMatrix{<:TruncationStrategy})
 end
 function _rot180_trunc_y(trunc_y::AbstractMatrix{<:TruncationStrategy})
     trunc_y_ = circshift(rot180(trunc_y), (1, 0))
-    for (i, t) in enumerate(trunc_y_)
-        trunc_y_[i] = truncspace(flip(t.space)')
-    end
-    return trunc_y_
+    return map!(_flip_trunc, trunc_y_, trunc_y_)
+end
+
+"""Rotate the four environment-bond truncations at each site together with the unit cell."""
+function _rotate_env_truncs(trunc::SiteDependentTruncation, shift::Int)
+    return SiteDependentTruncation(_rotate_square_directions(trunc.truncs, shift))
 end
 
 function Base.rotl90(trunc::SiteDependentTruncation)
+    size(trunc, 1) == 4 && return _rotate_env_truncs(trunc, -1)
     trunc_y = _rotl90_trunc_x(trunc.truncs[1, :, :])
     trunc_x = _rotl90_trunc_y(trunc.truncs[2, :, :])
     trunc = stack((trunc_x, trunc_y); dims = 1)
     return SiteDependentTruncation(trunc)
 end
 function Base.rotr90(trunc::SiteDependentTruncation)
+    size(trunc, 1) == 4 && return _rotate_env_truncs(trunc, 1)
     trunc_y = _rotr90_trunc_x(trunc.truncs[1, :, :])
     trunc_x = _rotr90_trunc_y(trunc.truncs[2, :, :])
     trunc = stack((trunc_x, trunc_y); dims = 1)
     return SiteDependentTruncation(trunc)
 end
 function Base.rot180(trunc::SiteDependentTruncation)
+    size(trunc, 1) == 4 && return _rotate_env_truncs(trunc, 2)
     trunc_x = _rot180_trunc_x(trunc.truncs[1, :, :])
     trunc_y = _rot180_trunc_y(trunc.truncs[2, :, :])
     trunc = stack((trunc_x, trunc_y); dims = 1)

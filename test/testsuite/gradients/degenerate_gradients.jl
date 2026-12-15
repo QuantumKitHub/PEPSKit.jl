@@ -1,5 +1,6 @@
 using Test, Random, LinearAlgebra
 using Adapt, TensorKit, PEPSKit
+using Zygote: pullback
 using ..GradientUtils: ctmrg_algorithm, energy_and_gradient, finite_difference_derivative,
     gradient_derivative, solver_tol
 
@@ -26,6 +27,7 @@ end
 function refine_boundary(ψ, env, alg, tol)
     network = InfiniteSquareNetwork(ψ)
     allocator = PEPSKit.scheduler_allocator(ψ)
+    alg = PEPSKit.fix_spaces(alg, env)
     for _ in 1:alg.maxiter
         next, info = PEPSKit.ctmrg_iteration(network, env, alg, allocator)
         aligned = PEPSKit.gauge_fix(next, env, PEPSKit.ScramblingEnvGauge(), allocator)
@@ -66,6 +68,19 @@ function test_degenerate_gradient(AT, scheme::Symbol, projector::Symbol)
         alg = ctmrg_algorithm(scheme, projector, rule)
         _, g = energy_and_gradient(ψ, env, alg, mode, H)
         @test gradient_derivative(ψ, env, dir, g) ≈ fd rtol = 1.0e-7 atol = 1.0e-8
+    end
+    @testset "Boundary and convergence diagnostics" begin
+        allocator = PEPSKit.scheduler_allocator(ψ)
+        expected, stats = leading_boundary(env, ψ, full; allocator)
+        for alg_rrule in (mode, ImplicitGradient())
+            (boundary, diagnostics), _ = pullback(ψ) do state
+                PEPSKit.hook_pullback(leading_boundary, env, state, full; allocator, alg_rrule)
+            end
+            @test boundary ≈ expected
+            @test keys(diagnostics) == keys(stats)
+            @test diagnostics.converged == stats.converged
+            @test diagnostics.convergence_error ≈ stats.convergence_error atol = solver_tol
+        end
     end
     return nothing
 end

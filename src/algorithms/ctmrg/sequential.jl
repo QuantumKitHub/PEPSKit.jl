@@ -62,62 +62,28 @@ function ctmrg_iteration(network, env::CTMRGEnv, alg::SequentialCTMRG, allocator
     for _ in 1:4 # rotate
         for col in 1:size(network, 2) # left move column-wise
             env, info = ctmrg_leftmove(col, network, env, alg, allocator)
-            ignore_derivatives() do
-                truncation_error = max(truncation_error, info.truncation_error)
-            end
+            truncation_error = max(truncation_error, ignore_derivatives(info.contraction_metrics.truncation_error))
         end
         network = rotate_north(network, EAST)
         env = rotate_north(env, EAST)
+        alg = @set alg.projector_alg = _rotl90_truncation(alg.projector_alg)
     end
     return env, (; contraction_metrics = (; truncation_error))
 end
 
-"""
-    sequential_projectors(col::Int, network, env::CTMRGEnv, alg::ProjectorAlgorithm, allocator)
-    sequential_projectors(coordinate::NTuple{3,Int}, network::InfiniteSquareNetwork, env::CTMRGEnv, alg::ProjectorAlgorithm, allocator)
+"""Rotate site-dependent truncations along with the environment."""
+function _rotl90_truncation(alg::ProjectorAlgorithm)
+    alg.trunc isa SiteDependentTruncation || return alg
+    return _set_truncation(alg, rotl90(alg.trunc))
+end
+@non_differentiable _rotl90_truncation(args...)
 
-Compute CTMRG projectors in the `:SequentialCTMRG` scheme either for an entire column `col` or
-for a specific `coordinate` (where `dir=WEST` is already implied in the `:SequentialCTMRG` scheme).
-"""
+"""Compute west projectors for one column, enlarging corners on demand."""
 function sequential_projectors(col::Int, network, env::CTMRGEnv, alg::ProjectorAlgorithm, allocator)
-    coordinates = eachcoordinate(env)[:, col]
-    T_dst = Base.promote_op(
-        sequential_projectors, NTuple{3, Int}, typeof(network), typeof(env), typeof(alg), typeof(allocator)
-    )
-    proj_and_info = similar(coordinates, T_dst)
-    proj_and_info′::typeof(proj_and_info) = dtmap!!(proj_and_info, coordinates) do (r, c)
-        proj, info = sequential_projectors((WEST, r, c), network, env, alg, allocator)
-        return proj, info
+    coordinates = [(WEST, row, col) for row in axes(env, 2)]
+    return _projectors(coordinates, size(env)[2:3], alg, allocator) do co
+        return TensorMap(EnlargedCorner(network, env, co), allocator)
     end
-    return _split_proj_and_info(proj_and_info′)
-end
-function sequential_projectors(
-        coordinate::NTuple{3, Int}, network, env::CTMRGEnv, alg::HalfInfiniteProjector, allocator
-    )
-    _, r, c = coordinate
-    r′ = r - 1
-    trunc = truncation_strategy(alg, edge(env, WEST, r′, c))
-    alg´ = _set_decomposition_truncation(alg, trunc)
-    Q1 = TensorMap(EnlargedCorner(network, env, (SOUTHWEST, r, c)), allocator)
-    Q2 = TensorMap(EnlargedCorner(network, env, (NORTHWEST, r′, c)), allocator)
-    return compute_projector((Q1, Q2), alg´, allocator)
-end
-function sequential_projectors(
-        coordinate::NTuple{3, Int}, network, env::CTMRGEnv, alg::FullInfiniteProjector, allocator
-    )
-    rowsize, colsize = size(env)[2:3]
-    coordinate_nw = _next_coordinate(coordinate, rowsize, colsize)
-    coordinate_ne = _next_coordinate(coordinate_nw, rowsize, colsize)
-    coordinate_se = _next_coordinate(coordinate_ne, rowsize, colsize)
-    trunc = truncation_strategy(alg, env.edges[WEST, coordinate_nw[2:3]...])
-    alg´ = _set_decomposition_truncation(alg, trunc)
-    ec = (
-        TensorMap(EnlargedCorner(network, env, coordinate_se), allocator),
-        TensorMap(EnlargedCorner(network, env, coordinate), allocator),
-        TensorMap(EnlargedCorner(network, env, coordinate_nw), allocator),
-        TensorMap(EnlargedCorner(network, env, coordinate_ne), allocator),
-    )
-    return compute_projector(ec, alg´, allocator)
 end
 
 """

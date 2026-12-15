@@ -36,34 +36,7 @@ end
 
 PROJECTOR_SYMBOLS[:HalfInfiniteProjector] = HalfInfiniteProjector
 
-"""
-    compute_projector(enlarged_corners, alg::ProjectorAlgorithm, allocator)
-
-Determine left and right projectors at the bond given determined by the enlarged corners
-using the specified `alg`.
-"""
-function compute_projector(enlarged_corners, alg::HalfInfiniteProjector, allocator)
-    # SVD half-infinite environment
-    halfinf = half_infinite_environment(enlarged_corners...)
-    return _svd_projectors(halfinf, enlarged_corners..., alg, allocator)
-end
-
-"""Factor an enlarged environment and contract its balanced left and right projectors."""
-function _svd_projectors(environment, left, right, alg, allocator)
-    svd_alg = decomposition_algorithm(alg)
-    U, S, V, truncation_error = svd_trunc!(normalize(environment), svd_alg)
-
-    # get some decomposition info
-    truncation_error = truncation_error / norm(S) # normalize truncation error
-
-    # Check for degenerate singular values
-    Zygote.isderiving() && ignore_derivatives() do
-        if alg.verbosity > 0 && is_degenerate_spectrum(S)
-            svals = TensorKit.SectorDict(c => diag(b) for (c, b) in blocks(S))
-            @warn("degenerate singular values detected: ", svals)
-        end
-    end
-
-    P_left, P_right = contract_projectors(U, S, V, left, right, allocator)
-    return (P_left, P_right), (; U, S, V, truncation_error)
+"""Return the two enlarged corners adjacent to the projected bond."""
+function _projector_factors(getcorner, co, co′, dims, ::HalfInfiniteProjector)
+    return getcorner(co), getcorner(co′)
 end

@@ -4,7 +4,7 @@ using LinearAlgebra
 using TensorKit
 using PEPSKit
 using Adapt
-using PEPSKit: ctmrg_iteration, compute_gauge_fix_gauge, fix_relative_phases, ScramblingEnvGauge, default_allocator, SerialScheduler
+using PEPSKit: ctmrg_iteration, compute_bond_gauges, apply_bond_gauges, ScramblingEnvGauge, default_allocator, SerialScheduler, fix_spaces
 
 # For half-integer U(1) charges, (-1)^{2Q} on the ket bonds negates the sandwich, so fixed
 # points come in pairs, one of which flips (C, E) to (-C, -E) every iteration. Both should converge.
@@ -27,9 +27,9 @@ end
 
 # sign by which one gauge-fixed iteration multiplies the edge
 function iteration_sign(network, env, alg, allocator)
-    env′, = ctmrg_iteration(network, env, alg, allocator)
-    signs, = compute_gauge_fix_gauge(env′, env, ScramblingEnvGauge(), allocator)
-    env′ = fix_relative_phases(env′, signs, allocator)
+    env′, = ctmrg_iteration(network, env, fix_spaces(alg, env), allocator)
+    gauges = compute_bond_gauges(env′, env, ScramblingEnvGauge(), allocator)
+    env′ = apply_bond_gauges(env′, gauges, allocator)
     return sign(real(dot(env.edges[1], env′.edges[1])))
 end
 

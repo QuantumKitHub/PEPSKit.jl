@@ -20,7 +20,7 @@ function test_augmented_svd_frames(AT)
         A = adapt(AT, randn(rng, ComplexF64, L ← N))
         alg = SVDAdjoint(; rrule_alg = (; alg = :TruncPullback))
         alg = @set alg.fwd_alg = TruncatedAlgorithm(alg.fwd_alg, truncspace(keep))
-        (U, S, Vh, _), back, z = PEPSKit._augmented_frames(copy(A), alg)
+        (U, S, Vh, _), back, z = @inferred PEPSKit._augmented_frames(copy(A), alg)
         R = A - U * S * Vh
         dU, dVh = (adapt(AT, randn(rng, ComplexF64, space(t))) for t in (U, Vh))
         Cu, Cv = U' * dU, Vh * dVh'

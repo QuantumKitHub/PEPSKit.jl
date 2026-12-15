@@ -48,19 +48,23 @@ function _fp_edge(E, PL, PR, O, allocator)
     return edge, back, EPL
 end
 
+"""Keep the adjoint lazy for bosons and give it a consistent storage type when twists are possible."""
+function _twisted_adjoint(A, legs = filter(i -> isdual(space(A', i)), codomainind(A')))
+    BraidingStyle(sectortype(A)) isa Bosonic && return A'
+    return twist(A', legs; copy = true)
+end
+
 """Cache balanced half-infinite projectors and reuse the retained-subspace SVD adjoint."""
-function _fp_projectors(Q, Qnext, alg, prepare_frames)
+function _fp_projectors(Q, Qnext, alg::SVDAdjoint, prepare_frames)
     H = half_infinite_environment(Q, Qnext)
     invnorm = inv(norm(H))
-    (U, S, V, _), factors, frame = _retained_factors(
-        scale!(H, invnorm), decomposition_algorithm(alg), prepare_frames
-    )
+    (U, S, V, _), factors, frame = _retained_factors(scale!(H, invnorm), alg, prepare_frames)
     R, bR = rrule(inv_squareroot, S)
     X, Y = Qnext * V', U' * Q
     PL, PR = X * R, R * Y
     # For fermions the half-infinite contraction twists dual legs on the shared bond.
     _, legs = _twist_for_adjoint_legs(Qnext, (), codomainind(Qnext))
-    Xt, Yt = twist(X, legs), twist(Y', legs)
+    Xt, Yt = twist(X, legs), _twisted_adjoint(Y, legs)
     function back(dPL, dPR, corner, z, update)
         dX, dY = dPL * R', R' * dPR
         # Positive rescaling of H cancels in the normalized corners and edges.
@@ -89,10 +93,10 @@ end
 
 """Compress a corner and cache the two partial contractions needed for the projector cotangents."""
 function _fp_corner(Q, PL, PR)
-    L = twistdual(PR', codomainind(Q))
+    L = _twisted_adjoint(PR)
     R = twistdual(PL, codomainind(PL))
     X = L' * Q
-    Xt = twistdual(X', codomainind(R))
+    Xt = _twisted_adjoint(X)
     Yt = twistdual!(Q * R, codomainind(Q))
     function back!(dPL, dPR, dC)
         mul!(dPL, Xt, dC, true, true)
@@ -102,8 +106,8 @@ function _fp_corner(Q, PL, PR)
     return X * R, back!
 end
 
-"""Retain automatic differentiation for contraction schemes without a manual sweep adjoint."""
-function _fp_sweep(config, state, env, alg, allocator; prepare_frames = _standalone_frames)
+"""Differentiate a fixed-space sweep with AD for schemes without a manual adjoint."""
+function _fp_sweep(config, state, env, alg::CTMRGAlgorithm, prepare_frames, allocator)
     sweep(p, x) = first(ctmrg_iteration(InfiniteSquareNetwork(p), x, alg, allocator))
     result, pb = rrule_via_ad(config, sweep, state, env)
     function back(Δ, ::Val)
@@ -113,10 +117,10 @@ function _fp_sweep(config, state, env, alg, allocator; prepare_frames = _standal
     return result, back, nothing, _fp_alignment
 end
 
-"""Build simultaneous CTMRG's adjoint from cached contractions and spectral factors."""
+"""Build the simultaneous sweep adjoint at the supplied boundary."""
 function _fp_sweep(
         config, state::InfinitePEPS, env::CTMRGEnv, alg::SimultaneousCTMRG{<:HalfInfiniteProjector},
-        allocator; prepare_frames = _standalone_frames
+        prepare_frames, allocator
     )
     network = InfiniteSquareNetwork(state)
     coordinates = eachcoordinate(env, 1:4)
@@ -127,12 +131,14 @@ function _fp_sweep(
         _fp_enlarge(q.E_1, q.C, q.E_2, O[co...], allocator)
     end
     Q = map(first, enlarged)
-    projectors = map(coordinates) do co
+    """Build one projector pullback in the coordinate order of the forward step."""
+    function projector(co)
         next = _next_coordinate(co, nr, nc)
-        trunc = truncation_strategy(alg.projector_alg, env.edges[co[1], next[2], next[3]])
-        p = _set_decomposition_truncation(alg.projector_alg, trunc)
-        _fp_projectors(Q[co...], Q[next...], p, prepare_frames)
+        svd_alg = decomposition_algorithm(alg.projector_alg, co, next)
+        return _fp_projectors(Q[co...], Q[next...], svd_alg, prepare_frames)
     end
+    P = Base.promote_op(projector, eltype(coordinates))
+    projectors = map!(projector, similar(coordinates, P), coordinates)
     PL, PR = map(p -> p.PL, projectors), map(p -> p.PR, projectors)
     compressed = map(coordinates) do co
         C, corner_back! = _fp_corner(Q[co...], PL[co...], PR[_prev_coordinate(co, nr, nc)...])
@@ -200,7 +206,7 @@ end
 """Pull back a C4v eigensweep in the independent corner and north edge coordinates."""
 function _fp_sweep(
         config, state::InfinitePEPS, env::C4vCTMRGEnv, alg::C4vCTMRG{<:C4vEighProjector},
-        allocator; prepare_frames = _standalone_frames
+        prepare_frames, allocator
     )
     _check_c4v_fp_environment(env)
     O = InfiniteSquareNetwork(state)[1, 1]
@@ -210,8 +216,8 @@ function _fp_sweep(
     nH = norm(H)
     0 < nH < Inf || throw(ArgumentError("C4v FP cannot normalize the enlarged corner. Its norm is $nH."))
     Hn = scale!(H, inv(nH))
-    p = _set_decomposition_truncation(alg.projector_alg, truncation_strategy(alg.projector_alg, Hn))
-    (D, U, _), factor, frame = _retained_factors(Hn, decomposition_algorithm(p), prepare_frames)
+    eigh_alg = decomposition_algorithm(alg.projector_alg, alg.projector_alg.trunc)
+    (D, U, _), factor, frame = _retained_factors(Hn, eigh_alg, prepare_frames)
     Eraw, bE, EPL = _fp_edge(E, U, U', O, allocator)
     """Pull back the edge and Q * U through their shared site contraction on Hermitian variations."""
     function env_back(ΔC, ΔE, z)
@@ -256,9 +262,9 @@ end
 _fp_phase_back(d, x, r, a) = ProjectTo(x)(scale!(add(d, r, -dot(x, d) / conj(a)), inv(conj(a))))
 
 """Fold the four edge sources once and apply the shared C4v gauge to one edge per iteration."""
-function _c4v_fp_alignment(env, reference, signs, allocator)
+function _c4v_fp_alignment(env, reference, gauges, allocator)
     C, E = reference.corners[1], reference.edges[NORTH]
-    σ = first(signs)
+    σ = first(gauges)
     function gauge_back(fix, x, r)
         relative = fix(x, σ, σ, allocator)
         a = dot(r, relative)
@@ -271,16 +277,15 @@ function _c4v_fp_alignment(env, reference, signs, allocator)
 end
 
 """Cache the adjoint of frozen relative gauges and differentiable global overlap fixing."""
-function _fp_alignment(env, reference, signs, allocator)
-    relative = fix_relative_phases(env, signs, allocator)
-    inverse_signs = adjoint.(signs)
-    corners, edges = compute_global_phases(relative, reference)
+function _fp_alignment(env, reference, gauges, allocator)
+    relative, (corners, edges) = _gauge_overlaps(env, reference, gauges, allocator)
+    inverse_gauges = adjoint.(gauges)
     function back(Δ)
         dc = map(_fp_phase_back, Δ.corners, relative.corners, reference.corners, corners)
         de = map(_fp_phase_back, Δ.edges, relative.edges, reference.edges, edges)
-        return fix_relative_phases(typeof(relative)(dc, de), inverse_signs, allocator)
+        return apply_bond_gauges(_rebuild_env(relative, dc, de), inverse_gauges, allocator)
     end
-    return back, identity
+    return back, Δ -> _boundary_source(Δ, reference)
 end
 
 """Use separate environment/state VJPs during a Krylov fixed-point solve."""

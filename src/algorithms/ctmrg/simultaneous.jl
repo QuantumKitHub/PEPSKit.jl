@@ -37,85 +37,21 @@ end
 CTMRG_SYMBOLS[:SimultaneousCTMRG] = SimultaneousCTMRG
 
 function ctmrg_iteration(network, env::CTMRGEnv, alg::SimultaneousCTMRG, allocator)
-    coordinates = eachcoordinate(network, 1:4)
-    T_corners = Base.promote_op(
-        (n, e, idx, a) -> TensorMap(EnlargedCorner(n, e, idx), a),
-        typeof(network), typeof(env), eltype(coordinates), typeof(allocator)
-    )
-    enlarged_corners′ = similar(coordinates, T_corners)
-    enlarged_corners::typeof(enlarged_corners′) =
-        dtmap!!(enlarged_corners′, eachcoordinate(network, 1:4)) do idx
+    enlarged_corners = _ctmrg_map(eachcoordinate(network, 1:4)) do idx
         return TensorMap(EnlargedCorner(network, env, idx), allocator)
-    end  # expand environment
-    projectors, info = simultaneous_projectors(enlarged_corners, env, alg.projector_alg, allocator)  # compute projectors on all coordinates
-    env′ = renormalize_simultaneously(enlarged_corners, projectors, network, env, allocator)  # renormalize enlarged corners
-    info = (;
-        contraction_metrics = (; info.truncation_error),
-        info.U, info.S, info.V,
-    )
+    end
+    projectors, info = simultaneous_projectors(enlarged_corners, env, alg.projector_alg, allocator)
+    env′ = renormalize_simultaneously(enlarged_corners, projectors, network, env, allocator)
     return env′, info
 end
 
-# Work-around to stop Zygote from choking on first execution (sometimes)
-# Split up map returning projectors and info into separate arrays
-function _split_proj_and_info(proj_and_info)
-    P_left = map(x -> x[1][1], proj_and_info)
-    P_right = map(x -> x[1][2], proj_and_info)
-    truncation_error = maximum(x -> x[2].truncation_error, proj_and_info)
-    U = map(x -> x[2].U, proj_and_info)
-    S = map(x -> x[2].S, proj_and_info)
-    V = map(x -> x[2].V, proj_and_info)
-    info = (; truncation_error, U, S, V)
-    return (P_left, P_right), info
-end
-
-"""
-    simultaneous_projectors(enlarged_corners::Array{E,3}, env::CTMRGEnv, alg::ProjectorAlgorithm, allocator)
-    simultaneous_projectors(coordinate, enlarged_corners::Array{E,3}, alg::ProjectorAlgorithm, allocator)
-
-Compute CTMRG projectors in the `:SimultaneousCTMRG` scheme either for all provided
-enlarged corners or on a specific `coordinate`.
-"""
+"""Compute projectors for every bond using the precomputed enlarged corners."""
 function simultaneous_projectors(
         enlarged_corners::Array{E, 3}, env::CTMRGEnv, alg::ProjectorAlgorithm, allocator
     ) where {E}
-    coordinates = eachcoordinate(env, 1:4)
-    T_dst = Base.promote_op(
-        simultaneous_projectors,
-        NTuple{3, Int}, typeof(enlarged_corners), typeof(env), typeof(alg), typeof(allocator)
-    )
-    proj_and_info′ = similar(coordinates, T_dst)
-    proj_and_info::typeof(proj_and_info′) =
-        dtmap!!(proj_and_info′, coordinates) do coordinate
-        return simultaneous_projectors(coordinate, enlarged_corners, env, alg, allocator)
+    return _projectors(eachcoordinate(env, 1:4), size(env)[2:3], alg, allocator) do co
+        return enlarged_corners[co...]
     end
-    return _split_proj_and_info(proj_and_info)
-end
-function simultaneous_projectors(
-        coordinate, enlarged_corners::Array{E, 3}, env, alg::HalfInfiniteProjector, allocator
-    ) where {E}
-    coordinate′ = _next_coordinate(coordinate, size(env)[2:3]...)
-    trunc = truncation_strategy(alg, env.edges[coordinate[1], coordinate′[2:3]...])
-    alg′ = _set_decomposition_truncation(alg, trunc)
-    ec = (enlarged_corners[coordinate...], enlarged_corners[coordinate′...])
-    return compute_projector(ec, alg′, allocator)
-end
-function simultaneous_projectors(
-        coordinate, enlarged_corners::Array{E, 3}, env, alg::FullInfiniteProjector, allocator
-    ) where {E}
-    rowsize, colsize = size(env)[2:3]
-    coordinate2 = _next_coordinate(coordinate, rowsize, colsize)
-    coordinate3 = _next_coordinate(coordinate2, rowsize, colsize)
-    coordinate4 = _next_coordinate(coordinate3, rowsize, colsize)
-    trunc = truncation_strategy(alg, env.edges[coordinate[1], coordinate2[2:3]...])
-    alg′ = _set_decomposition_truncation(alg, trunc)
-    ec = (
-        enlarged_corners[coordinate4...],
-        enlarged_corners[coordinate...],
-        enlarged_corners[coordinate2...],
-        enlarged_corners[coordinate3...],
-    )
-    return compute_projector(ec, alg′, allocator)
 end
 
 """

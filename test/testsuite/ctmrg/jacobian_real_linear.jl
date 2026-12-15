@@ -5,8 +5,8 @@ using Zygote
 using Adapt
 using TensorKit, KrylovKit, PEPSKit
 using PEPSKit:
-    ctmrg_iteration, compute_gauge_fix_gauge, fix_phases, ScramblingEnvGauge,
-    default_allocator, SerialScheduler
+    ctmrg_iteration, compute_bond_gauges, ScramblingEnvGauge,
+    default_allocator, SerialScheduler, _set_fixed_truncation
 
 algs = [
     SimultaneousCTMRG(; projector_alg = :HalfInfiniteProjector),
@@ -23,13 +23,14 @@ function ctmrg_jacobian_real_linear(AT)
         env, = leading_boundary(CTMRGEnv(state, ComplexSpace(χenv)), state, ctm_alg)
 
         # follow code of _rrule
+        alg_fixed = _set_fixed_truncation(ctm_alg, env)
         allocator = default_allocator(state, SerialScheduler())
-        env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, ctm_alg, allocator)
-        signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
+        env_conv, = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
+        gauges = compute_bond_gauges(env_conv, env, alg_gauge, allocator)
 
-        _, env_vjp = pullback(state, env_conv) do A, x
-            e, = ctmrg_iteration(InfiniteSquareNetwork(A), x, ctm_alg, allocator)
-            return fix_phases(e, signs, corner_phases, edge_phases, allocator)
+        _, env_vjp = pullback(state, env) do A, x
+            e, = ctmrg_iteration(InfiniteSquareNetwork(A), x, alg_fixed, allocator)
+            return gauge_fix(e, env, gauges, allocator)
         end
 
         # get Jacobians of single iteration

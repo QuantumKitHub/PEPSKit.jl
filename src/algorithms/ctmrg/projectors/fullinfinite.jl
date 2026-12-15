@@ -36,11 +36,9 @@ end
 
 PROJECTOR_SYMBOLS[:FullInfiniteProjector] = FullInfiniteProjector
 
-function compute_projector(enlarged_corners, alg::FullInfiniteProjector, allocator)
-    halfinf_left = half_infinite_environment(enlarged_corners[1], enlarged_corners[2])
-    halfinf_right = half_infinite_environment(enlarged_corners[3], enlarged_corners[4])
-
-    # SVD full-infinite environment
-    fullinf = full_infinite_environment(halfinf_left, halfinf_right)
-    return _svd_projectors(fullinf, halfinf_left, halfinf_right, alg, allocator)
+"""Contract the two pairs of adjacent corners into half-infinite environments."""
+function _projector_factors(getcorner, co, co′, dims, ::FullInfiniteProjector)
+    left = half_infinite_environment(getcorner(_prev_coordinate(co, dims...)), getcorner(co))
+    right = half_infinite_environment(getcorner(co′), getcorner(_next_coordinate(co′, dims...)))
+    return left, right
 end
