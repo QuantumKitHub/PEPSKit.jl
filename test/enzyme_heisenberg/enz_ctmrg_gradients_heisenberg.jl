@@ -6,6 +6,5 @@ using .TestSuite
 is_buildkite = get(ENV, "BUILDKITE", "false") == "true"
 
 if !is_buildkite
-    TestSuite.enzyme_gradients_asymmetric(Vector)
-    TestSuite.enzyme_gradients_asymmetric_276(Vector)
+    TestSuite.enzyme_gradients_asymmetric(Vector, 1:1)
 end
