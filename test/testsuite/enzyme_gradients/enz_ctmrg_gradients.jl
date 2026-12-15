@@ -51,12 +51,10 @@ end
 
 ## Tests
 # ------
-function enzyme_gradients_asymmetric(AT)
+# `model_inds` picks the models to run, so CI can run each in its own test group
+function enzyme_gradients_asymmetric(AT, model_inds = eachindex(models))
     naive_gradient_done = Set()
-    return @testset "Enzyme AD CTMRG energy gradients for $(names[i]) model ($AT)" verbose = true for i in
-        eachindex(
-            models
-        )
+    return @testset "Enzyme AD CTMRG energy gradients for $(names[i]) model ($AT)" verbose = true for i in model_inds
         Pspace = Pspaces[i]
         Vspace = Vspaces[i]
         Espace = Espaces[i]
