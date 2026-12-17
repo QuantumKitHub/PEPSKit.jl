@@ -111,9 +111,21 @@ function _absorb_left_pullback(Δ, A, X, allocator)
     ΔA = absorb_left(Δ, X')
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     At = _twist_for_adjoint!(temps, A, allocator; contracted = (1,), open = 2:numind(A))
-    @tensor allocator = allocator ΔX[a; a′] := Δ[a b c; x] * conj(At[a′ b c; x])
+    ΔX = _absorb_left_pullback_X(Δ, At, allocator)
     _release!(allocator, cp, temps)
     return ΔA, ΔX
+end
+# cotangent of X in `absorb_left(A, X)`
+@generated function _absorb_left_pullback_X(
+        Δ::AbstractTensorMap{<:Any, S, N, 1}, A, allocator
+    ) where {S, N}
+    D = ntuple(virtuallabel, N - 1)
+    ΔX_e = tensorexpr(:ΔX, envlabel(:out), envlabel(:in))
+    Δ_e = tensorexpr(:Δ, (envlabel(:out), D...), envlabel())
+    A_e = tensorexpr(:A, (envlabel(:in), D...), envlabel())
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔX_e := $Δ_e * conj($A_e))
+    )
 end
 """
     _absorb_right_pullback(Δ, A, X, allocator) -> (ΔA, ΔX)
@@ -124,9 +136,21 @@ function _absorb_right_pullback(Δ, A, X, allocator)
     ΔA = absorb_right(Δ, X')
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
     At = _twist_for_adjoint!(temps, A, allocator; contracted = (2,), open = (1, 3:numind(A)...))
-    @tensor allocator = allocator ΔX[a′; a] := conj(At[x; a′ b c]) * Δ[x; a b c]
+    ΔX = _absorb_right_pullback_X(Δ, At, allocator)
     _release!(allocator, cp, temps)
     return ΔA, ΔX
+end
+# cotangent of X in `absorb_right(A, X)`
+@generated function _absorb_right_pullback_X(
+        Δ::AbstractTensorMap{<:Any, S, 1, N}, A, allocator
+    ) where {S, N}
+    D = ntuple(virtuallabel, N - 1)
+    ΔX_e = tensorexpr(:ΔX, envlabel(:in), envlabel(:out))
+    A_e = tensorexpr(:A, envlabel(), (envlabel(:in), D...))
+    Δ_e = tensorexpr(:Δ, envlabel(), (envlabel(:out), D...))
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔX_e := conj($A_e) * $Δ_e)
+    )
 end
 
 """

@@ -82,6 +82,25 @@ function _pepo_edge_expr(edgename, codom_label, dom_label, dir, H::Int, args...)
     )
 end
 
+# edge with `n` virtual legs, for any network
+_virtuallabels(dir, n::Int) = ntuple(i -> virtuallabel(dir, i), n)
+function _edge_expr(edgename, codom_label, dom_label, dir, n::Int)
+    return tensorexpr(edgename, (envlabel(codom_label), _virtuallabels(dir, n)...), (envlabel(dom_label),))
+end
+
+## Projector expressions of the characteristic equations, with `n` virtual legs per direction
+
+function _leftprojector_expr(projname, codom_label, dom_label, n::Int)
+    return tensorexpr(
+        projname,
+        (envlabel(codom_label), _virtuallabels(:W, n)..., _virtuallabels(:S, n)...),
+        (envlabel(dom_label),),
+    )
+end
+function _rightprojector_expr(projname, codom_label, dom_label, n::Int)
+    return tensorexpr(projname, (envlabel(codom_label),), (envlabel(dom_label), _virtuallabels(:W, n)...))
+end
+
 ## Enlarged corner (quadrant) expressions
 
 function _pepo_enlarged_corner_expr(
