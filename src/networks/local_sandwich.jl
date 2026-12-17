@@ -39,6 +39,7 @@ _add_localsandwich!(O1::PFTensor, O2::PFTensor, α, β) = add!(O1, O2, α, β)
 _unalias_tensor!(seen, t) = t in seen ? copy(t) : (push!(seen, t); t)
 _unalias_localsandwich!(seen, O) = map(t -> _unalias_tensor!(seen, t), O)
 _unalias_localsandwich!(seen, O::PFTensor) = _unalias_tensor!(seen, O)
+_zero_localsandwich(O, T) = map(x -> zerovector(x, T), O)
 _add_localsandwich(O1, O2) = O1 .+ O2
 _subtract_localsandwich(O1, O2) = O1 .- O2
 _mul_localsandwich(α::Number, O) = α .* O
@@ -52,6 +53,7 @@ _rotr90_localsandwich(O::PFTensor) = rotr90(O)
 _rot180_localsandwich(O::PFTensor) = rot180(O)
 
 # specialized local math interface
+_zero_localsandwich(O::PFTensor, T) = zerovector(O, T)
 _add_localsandwich(O1::PFTensor, O2::PFTensor) = O1 + O2
 _subtract_localsandwich(O1::PFTensor, O2::PFTensor) = O1 - O2
 _mul_localsandwich(α::Number, O::PFTensor) = α * O
