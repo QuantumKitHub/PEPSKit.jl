@@ -48,11 +48,12 @@ function ChainRulesCore.rrule(
         tol::Real = eps(real(scalartype(s)))^(3 / 4),
     )
     spow = sdiag_pow(s, pow; tol)
-    spow_minus1_conj = scale!(sdiag_pow(s', pow - 1; tol), pow)
+    spow_minus1_conj = iszero(pow) ? zero(s) : scale!(sdiag_pow(s', pow - 1; tol = pow < 0 ? tol : 0), pow)
+    P_s = ProjectTo(s)
     function sdiag_pow_pullback(c̄_)
         c̄ = unthunk(c̄_)
         # pow is a fixed algorithm parameter in PEPSKit, so we omit its derivative.
-        return (ChainRulesCore.NoTangent(), _elementwise_mult(c̄, spow_minus1_conj), ChainRulesCore.NoTangent())
+        return NoTangent(), c̄ isa AbstractZero ? c̄ : P_s(_elementwise_mult(c̄, spow_minus1_conj)), NoTangent()
     end
     return spow, sdiag_pow_pullback
 end
@@ -60,13 +61,17 @@ end
 # Custom roots allowing full matrix variations in rrule
 # -----------------------------------------------------
 
-# square root of a matrix, evaluated at diagonal ones
+"""Square root of a matrix, evaluated at a diagonal input."""
 squareroot(t::AbstractTensorMap) = sdiag_pow(t, 0.5)
-# fourth root of a matrix, evaluated at diagonal ones
+"""Fourth root of a matrix, evaluated at a diagonal input."""
 fourthroot(t::AbstractTensorMap) = sdiag_pow(t, 0.25)
 
+"""Divided differences of matrix roots, including the equal-eigenvalue limit."""
 _root_slope(::typeof(squareroot), r, s) = inv(r + s)
 _root_slope(::typeof(fourthroot), r, s) = inv((r + s) * (r^2 + s^2))
+
+# Diagonal-only variations use ordinary AD through sdiag_pow.
+@opt_out rrule(::Union{typeof(squareroot), typeof(fourthroot)}, ::DiagonalTensorMap)
 
 function ChainRulesCore.rrule(
         f::Union{typeof(squareroot), typeof(fourthroot)},
@@ -74,34 +79,53 @@ function ChainRulesCore.rrule(
     ) where {T, S}
     domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
     C = f(t)
-    # Cache a full kernel even for diagonal storage; ProjectTo restores the input's tangent space.
-    F = similar(t, space(t))
+    return C, _root_pullback(t, _root_kernel(f, C))
+end
+
+"""Conjugated divided differences at a cached diagonal matrix root."""
+function _root_kernel(f, C)
+    F = similar(C, space(C))
     for (c, b) in blocks(C)
         d = diagview(b)
         block(F, c) .= conj.(_root_slope.(Ref(f), d, transpose(d)))
     end
-    return C, _root_pullback(t, F)
+    return F
 end
 
-# inverse square root of a matrix, evaluated at diagonal ones
-inv_squareroot(t::AbstractTensorMap) = sdiag_pow(t, -0.5; tol = 0)
+"""Evaluate the inverse square root at a diagonal primal with a relative cutoff disabled by `tol = 0`."""
+inv_squareroot(t::AbstractTensorMap; tol::Real = eps(real(scalartype(t)))^(3 / 4)) = sdiag_pow(t, -0.5; tol)
+
+"""Divided difference across the inverse-root cutoff, including the zero-support block."""
+function _inv_root_slope(x, y, r, s)
+    if iszero(r) || iszero(s)
+        return r == s ? zero(r) : (r - s) / (x - y)
+    end
+    return -(r * s) / (x * r + y * s)
+end
+
+@opt_out rrule(::typeof(inv_squareroot), ::DiagonalTensorMap; kwargs...)
 
 function ChainRulesCore.rrule(
-        ::typeof(inv_squareroot), t::AbstractTensorMap{T, S, 1, 1}
+        ::typeof(inv_squareroot), t::AbstractTensorMap{T, S, 1, 1};
+        tol::Real = eps(real(scalartype(t)))^(3 / 4)
     ) where {T, S}
     domain(t) == codomain(t) || throw(DimensionMismatch("A matrix has root only when domain == codomain"))
-    C = inv_squareroot(t)
-    F = similar(t, space(t))
-    for (c, b) in blocks(C)
-        d = diagview(b)
-        r = diagview(block(t, c)) .* d # Square roots of the input's diagonal entries.
-        # Differentiate C = inv(sqrt(t)): dC = -C d(sqrt(t)) C.
-        block(F, c) .= conj.(-(d .* transpose(d)) ./ (r .+ transpose(r)))
-    end
-    return C, _root_pullback(t, F)
+    C = inv_squareroot(t; tol)
+    return C, _root_pullback(t, _root_kernel(inv_squareroot, C, t))
 end
 
-# build a pullback from a cached conjugated derivative kernel
+"""Conjugated inverse-root divided differences at the retained spectrum."""
+function _root_kernel(::typeof(inv_squareroot), C, t)
+    F = similar(t, space(t))
+    for (c, b) in blocks(C)
+        x = diagview(block(t, c))
+        d = diagview(b)
+        block(F, c) .= conj.(_inv_root_slope.(x, transpose(x), d, transpose(d)))
+    end
+    return F
+end
+
+"""Build a pullback from a cached conjugated derivative kernel."""
 function _root_pullback(t::AbstractTensorMap, F::AbstractTensorMap)
     P_t = ProjectTo(t)
     function rpb(ΔC_)

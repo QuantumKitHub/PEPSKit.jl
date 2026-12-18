@@ -581,7 +581,7 @@ function absorb_inverse_roots(
         C::CornerTensors, E::EdgeTensors, S::CornerTensors
     )
     # do not use sdiag_pow(S, -0.5) since dS may be non-diagonal
-    isqS = map(inv_squareroot, S)
+    isqS = map(s -> inv_squareroot(s; tol = 0), S)
     coordinates = eachcoordinate(C)
     nrows, ncols = size(C)[2:3]
     C′ = map(coordinates) do co
