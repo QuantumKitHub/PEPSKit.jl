@@ -47,15 +47,33 @@ function LocalOperator{O}(lattice, terms) where {O}
     return operator
 end
 
-# Default to Any for eltype: needs to be abstract anyways so not that much to gain
-LocalOperator(lattice, terms) = LocalOperator{Any}(lattice, terms)
+"""
+Narrowest element type that holds every term.
+"""
+function _term_eltype(terms)
+    T = Union{}
+    for (_, term) in terms
+        T = typejoin(T, typeof(term))
+    end
+    return T === Union{} ? Any : T
+end
+
+# `terms` may be a generator (`real`, `imag` and `*` build one), so collect before the
+# two passes over it. Factor scalars are promoted first so that the element type is inferred
+# from the terms as they will be stored, not from their (possibly wider) inputs.
+function LocalOperator(lattice, terms)
+    collected = [inds => _promote_term_scalars(term) for (inds, term) in terms]
+    return LocalOperator{_term_eltype(collected)}(lattice, collected)
+end
 LocalOperator(lattice, terms::Pair...) = LocalOperator(lattice, terms)
 
 """
 Promote tensor factors to a common scalar type, reusing vectors whose element type already specifies one.
 """
+_promote_term_scalars(term) = term
 _promote_term_scalars(term::AbstractVector{<:AbstractTensorMap{T}}) where {T <: Number} = term
 function _promote_term_scalars(term::AbstractVector)
+    isempty(term) && return term # left for `add_term!` to reject
     T = promote_type(map(scalartype, term)...)
     return map(t -> scalartype(t) === T ? t : VI.scale(t, one(T)), term)
 end
