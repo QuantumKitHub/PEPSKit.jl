@@ -31,19 +31,18 @@ Compute `s^pow` for a diagonal matrix `s`.
 The result preserves the scalar and storage types of `s`.
 """
 function sdiag_pow(s::DiagonalTensorMap, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4))
-    tol *= _maxabs(s)
     spow = similar(s)
-    spow.data .= _safe_pow.(s.data, pow, tol)
+    spow.data .= _safe_pow.(s.data, pow, tol .* _maxabs(s))
     return spow
 end
 function sdiag_pow(
         s::AbstractTensorMap{T, S, 1, 1}, pow::Real; tol::Real = eps(real(scalartype(s)))^(3 / 4)
     ) where {T, S}
-    tol *= _maxabs(s)
+    max_s = _maxabs(s)
     spow = similar(s)
     for (k, b) in blocks(s)
         copyto!(
-            block(spow, k), LinearAlgebra.diagm(_safe_pow.(LinearAlgebra.diag(b), pow, tol))
+            block(spow, k), LinearAlgebra.diagm(_safe_pow.(LinearAlgebra.diag(b), pow, tol .* max_s))
         )
     end
     return spow
@@ -145,6 +144,21 @@ function ChainRulesCore.rrule(::typeof(rotr90), a::AbstractMatrix)
         return NoTangent(), x
     end
     return rotr90(a), rotr90_pullback
+end
+
+"""
+    _iszero_tangent(Δ) -> Bool
+
+Whether `Δ` is the cotangent of an input that did not contribute to the output.
+"""
+_iszero_tangent(Δ) = Δ isa Union{Nothing, AbstractZero}
+"""
+    _entry_tangent(Δs, i...)
+
+The unthunked cotangent of entry `i` of `Δs`, or `nothing` if it is zero.
+"""
+function _entry_tangent(Δs, i...)
+    return _iszero_tangent(Δs) || _iszero_tangent(Δs[i...]) ? nothing : unthunk(Δs[i...])
 end
 
 # TODO: link to Zygote.showgrad once they update documenter.jl

@@ -93,17 +93,17 @@ the corners are identical, and the edges have identical singular values.
 convergence_tensors(env::C4vCTMRGEnv, ::C4vCTMRG) =
     (view(env.corners, 1:1, :, :), view(env.edges, 1:1, :, :))
 
-function ctmrg_iteration(network, env::C4vCTMRGEnv, alg::C4vCTMRG)
+function ctmrg_iteration(network, env::C4vCTMRGEnv, alg::C4vCTMRG, allocator)
     projector_alg = alg.projector_alg
-    enlarged_corner = c4v_enlarge(network, env, projector_alg)
+    enlarged_corner = c4v_enlarge(network, env, projector_alg, allocator)
     projector, info = c4v_projector!(enlarged_corner, projector_alg)
-    edge′ = c4v_renormalize_edge(network, env, projector)
-    corner′ = c4v_renormalize_corner(edge′, projector, info, projector_alg)
+    edge′ = c4v_renormalize_edge(network, env, projector, allocator)
+    corner′ = c4v_renormalize_corner(edge′, projector, info, projector_alg, allocator)
     return C4vCTMRGEnv(corner′, edge′), info
 end
 
 """Report unsupported projector algorithms when enlarging a C₄ᵥ corner."""
-function c4v_enlarge(network, env, alg::ProjectorAlgorithm)
+function c4v_enlarge(network, env, alg::ProjectorAlgorithm, allocator)
     throw(ArgumentError("Unknown C4v projector algorithm $(typeof(alg))"))
 end
 
@@ -116,9 +116,9 @@ Renormalize the single C₄ᵥ edge tensor.
                 |
 ```
 """
-function c4v_renormalize_edge(network, env::C4vCTMRGEnv, projector)
+function c4v_renormalize_edge(network, env::C4vCTMRGEnv, projector, allocator)
     # TODO: possible missing twists for fermions
-    new_edge = renormalize_north_edge(env.edges[1], projector, projector', network[1, 1])
+    new_edge = renormalize_north_edge(env.edges[1], projector, projector', network[1, 1], allocator)
     # additional Hermitian projection step for numerical stability
     return normalize(_project_hermitian(new_edge))
 end
@@ -153,28 +153,28 @@ to rewrite the renormalized corner as
 which reuses the renormalized edge `E′` (`new_edge`).
 (Credit: https://github.com/qiyang-ustc/QRCTM/blob/dd160116c3d7b02076691ceaf0a9833511ae532d/heisenberg.py#L80)
 """
-function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vEighProjector)
+function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vEighProjector, allocator)
     return normalize(info.D)
 end
-function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vQRProjector)
+function c4v_renormalize_corner(new_edge::CTMRGEdgeTensor, projector, info, ::C4vQRProjector, allocator)
     # TODO: possible missing twists for fermions
     # contract updated edge and R
     edge′ = physical_flip(new_edge)
     ER = edge′ * twistdual(info.R, 1)
     # contract (edge′, R) with projector
-    new_corner = contract_edges(ER, projector)
+    new_corner = contract_edges(ER, projector, allocator)
     new_corner = project_hermitian(new_corner)
     return normalize(new_corner)
 end
 
 """Contract two C4v CTMRG edge tensors into a corner tensor."""
 @generated function contract_edges(
-        EL::CTMRGEdgeTensor{T, S, N}, ER::CTMRGEdgeTensor{T, S, N}
+        EL::CTMRGEdgeTensor{T, S, N}, ER::CTMRGEdgeTensor{T, S, N}, allocator
     ) where {T, S, N}
     C´_e = tensorexpr(:C´, -1, -2)
     EL_e = tensorexpr(:EL, (-1, (2:N)...), 1)
     ER_e = tensorexpr(:ER, 1:N, -2)
-    return macroexpand(@__MODULE__, :(return @tensor $C´_e := $EL_e * $ER_e))
+    return macroexpand(@__MODULE__, :(return @tensor allocator = allocator $C´_e := $EL_e * $ER_e))
 end
 
 function C4vCTMRGEnv(
@@ -186,6 +186,27 @@ function C4vCTMRGEnv(
     return C4vCTMRGEnv(corners, edges)
 end
 
+"""
+    _c4v_env_pullback(Δenv, corner, edge) -> (Δcorner, Δedge)
+
+Pullback of `C4vCTMRGEnv(corner, edge)`. The corner appears once, and the edge appears as it is in
+the north and east edges and flipped in the south and west edges. Entries the cost function did
+not touch come back as `nothing` or `AbstractZero` and count as zero.
+"""
+function _c4v_env_pullback(Δenv, corner, edge)
+    _iszero_tangent(Δenv) && return zerovector(corner), zerovector(edge)
+    # cotangent of `x` from the entry of `Δs` in direction `dir`, pulled back through `f`
+    function entry_tangent(Δs, dir, x, f = identity)
+        Δ = _entry_tangent(Δs, dir)
+        return isnothing(Δ) ? zerovector(x) : f(Δ)
+    end
+    ΔC = entry_tangent(Δenv.corners, NORTHWEST, corner)
+    ΔE = entry_tangent(Δenv.edges, NORTH, edge) + entry_tangent(Δenv.edges, EAST, edge) +
+        entry_tangent(Δenv.edges, SOUTH, edge, _physical_flip_pullback) +
+        entry_tangent(Δenv.edges, WEST, edge, _physical_flip_pullback)
+    return ΔC, ΔE
+end
+
 #
 ## utility
 #
@@ -195,17 +216,40 @@ end
 # Adjoint of an edge tensor, but permutes the physical spaces back into the codomain.
 # Intuitively, this conjugates a tensor and then reinterprets its 'direction' as an edge tensor.
 function _dag(A::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
-    return permute(A', ((1, (3:(N + 1))...), (2,)))
+    return permute(A', _dag_indices(A))
 end
+# tdst = β * tdst + α * _dag(A)
+function _dag!(tdst, A::AbstractTensorMap{T, S, N, 1}, α::Number, β::Number) where {T, S, N}
+    return permute!(tdst, A', _dag_indices(A), α, β)
+end
+_dag_indices(::AbstractTensorMap{T, S, N, 1}) where {T, S, N} = ((1, (3:(N + 1))...), (2,))
 
 function physical_flip(A::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
     return flip(A, 2:N)
 end
+"""
+    _physical_flip_pullback(Δ)
+
+Pullback of `physical_flip`.
+"""
+function _physical_flip_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    return flip(Δ, 2:N; inv = true)
+end
 
 # call it `_project_hermitian` to avoid type piracy with MAK's exported project_hermitian
 function _project_hermitian(E::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
-    E´ = (E + physical_flip(_dag(E))) / 2
-    return E´
+    # (E + physical_flip(_dag(E))) / 2, summed and scaled in one step
+    E´ = physical_flip(_dag(E))
+    return VI.add!!(E´, E, one(T) / 2, one(T) / 2)
+end
+"""
+    _project_hermitian_pullback(Δ)
+
+Pullback of `_project_hermitian`. The map is self-adjoint for abelian sectors, but not in general.
+"""
+function _project_hermitian_pullback(Δ::AbstractTensorMap{T, S, N, 1}) where {T, S, N}
+    # (Δ + _dag(_physical_flip_pullback(Δ))) / 2, with the sum and scaling done by the permutation in `_dag!`
+    return _dag!(scale(Δ, one(T) / 2), _physical_flip_pullback(Δ), one(T) / 2, One())
 end
 
 #
