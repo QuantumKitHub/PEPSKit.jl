@@ -71,5 +71,5 @@ julia = "1.10"
 [sources]
 VectorInterface = {url = "https://github.com/QuantumKitHub/VectorInterface.jl/", rev = "ksh/is_inactive_alias"}
 TensorKit = {url = "https://github.com/QuantumKitHub/TensorKit.jl/", rev = "ksh/diagonal_mul"}
-TensorKitManifolds = {url = "https://github.com/QuantumKitHub/TensorKitManifolds.jl", rev = "main"}
+TensorOperations = {url = "https://github.com/QuantumKitHub/TensorOperations.jl", rev = "ksh/enz_noinline"}
 KrylovKit = {url = "https://github.com/jutho/KrylovKit.jl/", rev = "master"}
