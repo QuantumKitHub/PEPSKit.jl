@@ -124,7 +124,7 @@ end
 
 _hook_gradmode(alg_rrule) = something(alg_rrule, PEPSKit.FixedPointGradient())
 
-function EnzymeRules.augmented_primal(
+@noinline function EnzymeRules.augmented_primal(
         config::EnzymeRules.RevConfigWidth{1},
         ::Const{typeof(PEPSKit.hook_pullback)},
         ::Type{RT},
@@ -138,7 +138,7 @@ function EnzymeRules.augmented_primal(
     return EnzymeRules.AugmentedReturn(primal, shadow, cache)
 end
 
-function EnzymeRules.reverse(
+@noinline function EnzymeRules.reverse(
         config::EnzymeRules.RevConfigWidth{1},
         ::Const{typeof(PEPSKit.hook_pullback)},
         ::Type{RT},
@@ -194,7 +194,8 @@ function EnzymeRules.augmented_primal(
     pullbacks = Any[]
     for i in eachindex(src.val)
         arg = is_inactive(config, src) ? Const(src.val[i]) : Duplicated(src.val[i], src.dval[i])
-        fwd, rev = get!(() -> Enzyme.autodiff_thunk(mode, FA, RA, typeof(arg)), thunks, typeof(arg))
+        AT = Base.inferencebarrier(typeof(arg))
+        fwd, rev = get!(() -> Enzyme.autodiff_thunk(mode, FA, RA, typeof(arg)), thunks, AT)
         tape, primal, shadow = fwd(f, arg)
         dst.val[i] = primal
         # an `Active` result has no shadow (`nothing`): the caller accumulates its cotangent
