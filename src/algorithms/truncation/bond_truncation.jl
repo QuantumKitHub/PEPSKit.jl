@@ -49,7 +49,7 @@ function _als_init_truncate(
 end
 
 """
-    bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg) -> U, S, V, info
+    bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg; allocator) -> U, S, V, info
 
 After time-evolving the reduced tensors `a` and `b` connected by a bond, 
 truncate the bond dimension using the bond environment tensor `benv`.
@@ -63,6 +63,8 @@ truncate the bond dimension using the bond environment tensor `benv`.
     └-----------------------┘
 ```
 The truncation algorithm `alg` can be either `FullEnvTruncation` or `ALSTruncation`. 
+Pass `allocator` to reuse contraction scratch across calls.
+By default, each call shares one serial allocator across all truncation sweeps.
 The index order of `a` or `b` follows `MPSTensor` convention.
 ```
     1 -a/b- 3
@@ -70,7 +72,10 @@ The index order of `a` or `b` follows `MPSTensor` convention.
         2
 ```
 """
-function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::ALSTruncation)
+function bond_truncate(
+        a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::ALSTruncation;
+        allocator = default_allocator(a, SerialScheduler())
+    )
     # dual check of physical index
     @assert !isdual(space(a, 2))
     @assert !isdual(space(b, 2))
@@ -80,19 +85,19 @@ function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::ALSTrunca
     verbose = (alg.check_interval > 0)
 
     # untruncated things
-    ket2 = _combine_ket(a, b)
+    ket2 = _combine_ket(a, b; allocator)
     benv_ket2 = _benv_ket(benv, ket2)
-    b22 = real(_als_norm(ket2, benv_ket2))
+    b22 = real(_als_norm(ket2, benv_ket2; allocator))
 
     # initialize truncated bond tensors and bond weight
     xs, s0 = _als_init_truncate(ket2, alg.trunc)
 
     # initialize ALS cache
-    Rs = [_als_tensor_R(benv, xs, i) for i in 1:2]
-    Ss = [_als_tensor_S(benv_ket2, xs, i) for i in 1:2]
+    Rs = [_als_tensor_R(benv, xs, i; allocator) for i in 1:2]
+    Ss = [_als_tensor_S(benv_ket2, xs, i; allocator) for i in 1:2]
 
     # cost function will be normalized by initial value
-    cost00, fid = cost_function_als(Rs[1], Ss[1], xs[1], b22)
+    cost00, fid = cost_function_als(Rs[1], Ss[1], xs[1], b22; allocator)
     cost0, fid0, Δcost, Δfid, Δs = cost00, fid, NaN, NaN, NaN
     verbose && @info "ALS init" * _als_message(0, cost0, fid, Δcost, Δfid, Δs, 0.0)
 
@@ -100,17 +105,17 @@ function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::ALSTrunca
         time0 = time()
         for (i, (Rx, Sx, x)) in enumerate(zip(Rs, Ss, xs))
             # TODO: option to use pinv
-            xs[i], info_x = _solve_als(Rx, Sx, x)
+            xs[i], info_x = _solve_als(Rx, Sx, x; allocator)
             @debug "Bond truncation info $(i):" info_x
             # update R, S for the next site
             i_next = _next(i, 2)
-            Rs[i_next] = _als_tensor_R(benv, xs, i_next)
-            Ss[i_next] = _als_tensor_S(benv_ket2, xs, i_next)
+            Rs[i_next] = _als_tensor_R(benv, xs, i_next; allocator)
+            Ss[i_next] = _als_tensor_S(benv_ket2, xs, i_next; allocator)
         end
         # cost function and local fidelity
-        cost, fid = cost_function_als(Rs[1], Ss[1], xs[1], b22)
+        cost, fid = cost_function_als(Rs[1], Ss[1], xs[1], b22; allocator)
         # TODO: replace with truncated svdvals (without calculating u, vh)
-        _, s, _ = svd_trunc!(_combine_ket_for_svd(xs...); trunc = alg.trunc)
+        _, s, _ = svd_trunc!(_combine_ket_for_svd(xs...; allocator); trunc = alg.trunc)
         # fidelity, cost and normalized bond-s change
         s_nrm = norm(s0, Inf)
         Δs = _singular_value_distance(s, s0) / s_nrm
@@ -137,7 +142,7 @@ function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::ALSTrunca
         end
         converge && break
     end
-    a, s, b = svd_trunc!(_combine_ket_for_svd(xs...); trunc = alg.trunc)
+    a, s, b = svd_trunc!(_combine_ket_for_svd(xs...; allocator); trunc = alg.trunc)
     a, b = absorb_s(a, s, b)
     b = permute(b, ((1, 2), (3,)))
     if need_flip
@@ -146,7 +151,10 @@ function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::ALSTrunca
     return a, s, b, (; fid, Δfid, Δs)
 end
 
-function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::FullEnvTruncation)
+function bond_truncate(
+        a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::FullEnvTruncation;
+        allocator = default_allocator(a, SerialScheduler())
+    )
     # dual check of physical index
     @assert !isdual(space(a, 2))
     @assert !isdual(space(b, 2))
@@ -160,7 +168,7 @@ function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::FullEnvTr
     Qa, Ra = left_orth(a; positive = true)
     b = permute(b, ((1,), (2, 3)); copy = true)
     Rb, Qb = right_orth!(b; positive = true)
-    @tensor b0[-1; -2] := Ra[-1 1] * Rb[1 -2]
+    @tensor allocator = allocator b0[-1; -2] := Ra[-1 1] * Rb[1 -2]
     #= initialize bond environment around `Ra Rb`
 
         ┌--------------------------------------┐
@@ -173,14 +181,14 @@ function bond_truncate(a::MPSTensor, b::MPSTensor, benv::BondEnv, alg::FullEnvTr
         |   └----┘                             |
         └--------------------------------------┘
     =#
-    @tensor benv2[-1 -2; -3 -4] := benv[1 2; 3 4] *
+    @tensor allocator = allocator benv2[-1 -2; -3 -4] := benv[1 2; 3 4] *
         conj(Qa[1 5 -1]) * conj(Qb[-2 6 2]) * Qa[3 5 -3] * Qb[-4 6 4]
     # optimize bond matrix
-    u, s, vh, info = fullenv_truncate(b0, benv2, alg)
+    u, s, vh, info = fullenv_truncate(b0, benv2, alg; allocator)
     u, vh = absorb_s(u, s, vh)
     # truncate a, b tensors with u, s, vh
-    @tensor a[-1 -2; -3] := Qa[-1 -2 3] * u[3 -3]
-    @tensor b[-1 -2; -3] := vh[-1 1] * Qb[1 -2 -3]
+    @tensor allocator = allocator a[-1 -2; -3] := Qa[-1 -2 3] * u[3 -3]
+    @tensor allocator = allocator b[-1 -2; -3] := vh[-1 1] * Qb[1 -2 -3]
     if need_flip
         a, s, b = flip(a, numind(a)), _fliptwist_s!(s), flip(b, 1)
     end
