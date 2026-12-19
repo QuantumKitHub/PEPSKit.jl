@@ -154,7 +154,15 @@ end
 
 Check compatibility of a given network and environment with a specified CTMRG algorithm.
 """
-function check_input(::typeof(leading_boundary), network, env, alg::CTMRGAlgorithm) end
+function check_input(::typeof(leading_boundary), network, env, alg::CTMRGAlgorithm)
+    trunc = alg.projector_alg.trunc
+    if trunc isa SiteDependentTruncation && size(trunc, 1) == 4
+        size(trunc) == size(env) || throw(
+            DimensionMismatch("The truncation array must have the same size as the environment. Expected $(size(env)), got $(size(trunc)).")
+        )
+    end
+    return nothing
+end
 @non_differentiable check_input(args...)
 
 # custom CTMRG logging

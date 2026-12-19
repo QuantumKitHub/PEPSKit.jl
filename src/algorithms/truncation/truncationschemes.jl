@@ -36,6 +36,7 @@ struct SiteDependentTruncation{T <: TruncationStrategy} <: TruncationStrategy
     end
 end
 
+Base.size(trunc::SiteDependentTruncation, args...) = size(trunc.truncs, args...)
 Base.@propagate_inbounds Base.getindex(trunc::SiteDependentTruncation, I...) =
     periodic_getindex(trunc, trunc.truncs, I)
 
@@ -126,21 +127,21 @@ function _rotate_env_truncs(rot, shift::Int, truncs)
 end
 
 function Base.rotl90(trunc::SiteDependentTruncation)
-    size(trunc.truncs, 1) == 4 && return _rotate_env_truncs(rotl90, 1, trunc.truncs)
+    size(trunc, 1) == 4 && return _rotate_env_truncs(rotl90, 1, trunc.truncs)
     trunc_y = _rotl90_trunc_x(trunc.truncs[1, :, :])
     trunc_x = _rotl90_trunc_y(trunc.truncs[2, :, :])
     trunc = stack((trunc_x, trunc_y); dims = 1)
     return SiteDependentTruncation(trunc)
 end
 function Base.rotr90(trunc::SiteDependentTruncation)
-    size(trunc.truncs, 1) == 4 && return _rotate_env_truncs(rotr90, -1, trunc.truncs)
+    size(trunc, 1) == 4 && return _rotate_env_truncs(rotr90, -1, trunc.truncs)
     trunc_y = _rotr90_trunc_x(trunc.truncs[1, :, :])
     trunc_x = _rotr90_trunc_y(trunc.truncs[2, :, :])
     trunc = stack((trunc_x, trunc_y); dims = 1)
     return SiteDependentTruncation(trunc)
 end
 function Base.rot180(trunc::SiteDependentTruncation)
-    size(trunc.truncs, 1) == 4 && return _rotate_env_truncs(rot180, 2, trunc.truncs)
+    size(trunc, 1) == 4 && return _rotate_env_truncs(rot180, 2, trunc.truncs)
     trunc_x = _rot180_trunc_x(trunc.truncs[1, :, :])
     trunc_y = _rot180_trunc_y(trunc.truncs[2, :, :])
     trunc = stack((trunc_x, trunc_y); dims = 1)

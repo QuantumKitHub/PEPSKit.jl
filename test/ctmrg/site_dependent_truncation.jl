@@ -44,6 +44,12 @@ peps_rect = InfinitePEPS(randn, ComplexF64, fill(ℂ^2, 2, 3), [ℂ^2 ℂ^3 ℂ^
 end
 
 @testset "Unsupported truncations" begin
+    env = CTMRGEnv(peps_rect, ℂ^8)
+    # incompatible truncation array size
+    for ctor in (SimultaneousCTMRG, SequentialCTMRG), (rows, cols) in ((1, 3), (2, 2))
+        trunc = SiteDependentTruncation(fill(truncrank(4), 4, rows, cols))
+        @test_throws DimensionMismatch leading_boundary(env, peps_rect, ctor(; trunc, maxiter = 1))
+    end
     # FixedSpaceTruncation is replaced by the spaces of the initial environment in `leading_boundary`
     @test_throws ArgumentError PEPSKit.truncation_strategy(SimultaneousCTMRG().projector_alg, (1, 1, 1))
     # no environment coordinates in C4vCTMRG, no environment bonds in a PEPS-bond truncation

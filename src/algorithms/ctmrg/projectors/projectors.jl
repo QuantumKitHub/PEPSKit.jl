@@ -61,7 +61,7 @@ function truncation_strategy(alg::ProjectorAlgorithm, coordinate = nothing)
     if alg.trunc isa FixedSpaceTruncation
         throw(ArgumentError("`FixedSpaceTruncation` must be replaced by the current spaces of the environment first, see `fix_spaces`"))
     elseif alg.trunc isa SiteDependentTruncation
-        (size(alg.trunc.truncs, 1) == 4 && !isnothing(coordinate)) || throw(
+        (size(alg.trunc, 1) == 4 && !isnothing(coordinate)) || throw(
             ArgumentError("CTMRG supports a `SiteDependentTruncation` of the environment bonds (4 × rows × cols) with `SimultaneousCTMRG` and `SequentialCTMRG` only")
         )
         return alg.trunc[coordinate...]
