@@ -5,7 +5,8 @@ using Zygote
 using Adapt
 using TensorKit, KrylovKit, PEPSKit
 using PEPSKit:
-    ctmrg_iteration, compute_gauge_fix_gauge, fix_phases, ScramblingEnvGauge, _set_fixed_truncation
+    ctmrg_iteration, compute_gauge_fix_gauge, fix_phases, ScramblingEnvGauge,
+    default_allocator, SerialScheduler, _set_fixed_truncation
 
 algs = [
     SimultaneousCTMRG(; projector_alg = :HalfInfiniteProjector),
@@ -23,12 +24,13 @@ function ctmrg_jacobian_real_linear(AT)
 
         # follow code of _rrule
         alg_fixed = _set_fixed_truncation(ctm_alg, env)
-        env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed)
-        signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge)
+        allocator = default_allocator(state, SerialScheduler())
+        env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
+        signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
 
         _, env_vjp = pullback(state, env_conv) do A, x
-            e, = ctmrg_iteration(InfiniteSquareNetwork(A), x, alg_fixed)
-            return fix_phases(e, signs, corner_phases, edge_phases)
+            e, = ctmrg_iteration(InfiniteSquareNetwork(A), x, alg_fixed, allocator)
+            return fix_phases(e, signs, corner_phases, edge_phases, allocator)
         end
 
         # get Jacobians of single iteration

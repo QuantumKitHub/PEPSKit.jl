@@ -19,6 +19,8 @@ peps_rect = InfinitePEPS(randn, ComplexF64, fill(ℂ^2, 2, 3), [ℂ^2 ℂ^3 ℂ^
 
 @testset "SiteDependentTruncation of the environment bonds, $name" for (name, peps, χenv) in
     (("U(1), 2 × 2", peps_u1, Venv), ("trivial, 2 × 3", peps_rect, ℂ^8))
+    network = InfiniteSquareNetwork(peps)
+    allocator = PEPSKit.scheduler_allocator(network)
     env0 = CTMRGEnv(randn, ComplexF64, peps, χenv)
     targets = [smaller(V, sum(Tuple(I))) for (I, V) in pairs(edgespaces(env0))]
     trunc = SiteDependentTruncation(map(truncspace, targets))
@@ -26,12 +28,12 @@ peps_rect = InfinitePEPS(randn, ComplexF64, fill(ℂ^2, 2, 3), [ℂ^2 ℂ^3 ℂ^
     @testset "$ctmrg_alg, $projector_alg" for ctmrg_alg in (SimultaneousCTMRG, SequentialCTMRG),
             projector_alg in (:HalfInfiniteProjector, :FullInfiniteProjector)
         alg = ctmrg_alg(; projector_alg, trunc)
-        env, = PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(peps), env0, alg)
+        env, = PEPSKit.ctmrg_iteration(network, env0, alg, allocator)
         @test edgespaces(env) == targets
     end
 
     # environment bond truncations rotate along with the environment
-    env, = PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(peps), env0, SimultaneousCTMRG(; trunc))
+    env, = PEPSKit.ctmrg_iteration(network, env0, SimultaneousCTMRG(; trunc), allocator)
     @testset "$rot" for rot in (rotl90, rotr90, rot180)
         @test map(t -> t.space, rot(trunc).truncs) == edgespaces(rot(env))
     end

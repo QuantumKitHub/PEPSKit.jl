@@ -9,12 +9,14 @@ using PEPSKit
 using PEPSKit:
     ctmrg_iteration,
     compute_gauge_fix_gauge,
+    scheduler_allocator,
     fix_phases,
     fix_relative_phases,
     calc_elementwise_convergence,
     peps_normalize,
     ScramblingEnvGauge,
-    fix_spaces
+    fix_spaces,
+    SerialScheduler
 using PEPSKit.Defaults: ctmrg_tol
 
 # initialize parameters
@@ -42,17 +44,18 @@ function ctmrg_fixed_iterscheme_asymmetric(AT; svd_alg = :DivideAndConquer)
         env_conv1, = leading_boundary(CTMRGEnv(psi, ComplexSpace(χ)), psi, ctm_alg)
         ctm_alg_fixed = fix_spaces(ctm_alg, env_conv1)
 
+        allocator = scheduler_allocator(n)
         # do extra iteration and gauge fix
-        env_conv2, = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_fixed)
-        env_fixed = gauge_fix(env_conv2, env_conv1, ScramblingEnvGauge())
+        env_conv2, = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_fixed, allocator)
+        env_fixed = gauge_fix(env_conv2, env_conv1, ScramblingEnvGauge(), allocator)
         @test calc_elementwise_convergence(env_conv1, env_fixed) ≈ 0 atol = atol
 
         # fix gauge of single iteration
         signs, corner_phases, edge_phases =
-            compute_gauge_fix_gauge(env_conv2, env_conv1, ScramblingEnvGauge())
+            compute_gauge_fix_gauge(env_conv2, env_conv1, ScramblingEnvGauge(), allocator)
         gauge_fixed_iteration(env::CTMRGEnv) = fix_phases(
-            ctmrg_iteration(n, env, ctm_alg_fixed)[1],
-            signs, corner_phases, edge_phases,
+            ctmrg_iteration(n, env, ctm_alg_fixed, allocator)[1],
+            signs, corner_phases, edge_phases, allocator
         )
 
         # do gauge-fixed iteration
@@ -87,19 +90,20 @@ function ctmrg_fixed_iterscheme_c4v(AT; eigh_alg = :QRIteration)
         ctm_alg_fixed = fix_spaces(ctm_alg, env_conv1)
 
         # do extra iteration to check gauge fixing
-        env_conv2, info = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_fixed) # CHECK
+        allocator = scheduler_allocator(n)
+        env_conv2, info = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_fixed, allocator) # CHECK
 
-        env_fixed = gauge_fix(env_conv2, env_conv1, ScramblingEnvGauge())
+        env_fixed = gauge_fix(env_conv2, env_conv1, ScramblingEnvGauge(), allocator)
         env_diff = calc_elementwise_convergence(env_conv1, env_fixed)
         @info "Diff between iters = $(env_diff)"
         @test env_diff ≈ 0 atol = atol
 
         # fix gauge of single iteration
         signs, corner_phases, edge_phases =
-            compute_gauge_fix_gauge(env_conv2, env_conv1, ScramblingEnvGauge())
+            compute_gauge_fix_gauge(env_conv2, env_conv1, ScramblingEnvGauge(), allocator)
         gauge_fixed_iteration(env::PEPSKit.AbstractCTMRGEnv) = fix_phases(
-            ctmrg_iteration(n, env, ctm_alg_fixed)[1],
-            signs, corner_phases, edge_phases,
+            ctmrg_iteration(n, env, ctm_alg_fixed, allocator)[1],
+            signs, corner_phases, edge_phases, allocator
         )
 
         # do gauge-fixed iteration
@@ -125,27 +129,28 @@ function ctmrg_fixed_iterscheme_divide_and_conquer(AT)
         ctm_alg_iter_fixed = fix_spaces(ctm_alg_iter, env_conv1)
         ctm_alg_full_fixed = fix_spaces(ctm_alg_full, env_conv1)
 
+        allocator = scheduler_allocator(n)
         # do extra iteration to get gauge fixing
-        env_conv2_iter, info_iter = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_iter_fixed)
-        env_fix_iter = gauge_fix(env_conv2_iter, env_conv1, ScramblingEnvGauge())
+        env_conv2_iter, info_iter = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_iter_fixed, allocator)
+        env_fix_iter = gauge_fix(env_conv2_iter, env_conv1, ScramblingEnvGauge(), allocator)
         @test calc_elementwise_convergence(env_conv1, env_fix_iter) ≈ 0 atol = atol
 
-        env_conv2_full, info_full = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_full_fixed)
-        env_fix_full = gauge_fix(env_conv2_full, env_conv1, ScramblingEnvGauge())
+        env_conv2_full, info_full = @testinferred ctmrg_iteration(n, env_conv1, ctm_alg_full_fixed, allocator)
+        env_fix_full = gauge_fix(env_conv2_full, env_conv1, ScramblingEnvGauge(), allocator)
         @test calc_elementwise_convergence(env_conv1, env_fix_full) ≈ 0 atol = atol
 
         # fix gauge of single iteration
         signs_iter, corner_phases_iter, edge_phases_iter =
-            compute_gauge_fix_gauge(env_conv2_iter, env_conv1, ScramblingEnvGauge())
+            compute_gauge_fix_gauge(env_conv2_iter, env_conv1, ScramblingEnvGauge(), allocator)
         gauge_fixed_iteration_iter(env::CTMRGEnv) = fix_phases(
-            ctmrg_iteration(n, env, ctm_alg_iter_fixed)[1],
-            signs_iter, corner_phases_iter, edge_phases_iter,
+            ctmrg_iteration(n, env, ctm_alg_iter_fixed, allocator)[1],
+            signs_iter, corner_phases_iter, edge_phases_iter, allocator
         )
         signs_full, corner_phases_full, edge_phases_full =
-            compute_gauge_fix_gauge(env_conv2_full, env_conv1, ScramblingEnvGauge())
+            compute_gauge_fix_gauge(env_conv2_full, env_conv1, ScramblingEnvGauge(), allocator)
         gauge_fixed_iteration_full(env::CTMRGEnv) = fix_phases(
-            ctmrg_iteration(n, env, ctm_alg_full_fixed)[1],
-            signs_full, corner_phases_full, edge_phases_full,
+            ctmrg_iteration(n, env, ctm_alg_full_fixed, allocator)[1],
+            signs_full, corner_phases_full, edge_phases_full, allocator
         )
 
         # do gauge-fixed iteration
@@ -172,8 +177,8 @@ function ctmrg_fixed_iterscheme_divide_and_conquer(AT)
         @test svalues_check
 
         # gauge-fix the isometries using computed relative signs
-        U_iter_fix, V_iter_fix = fix_relative_phases(info_iter.U, info_iter.V, signs_iter)
-        U_full_fix, V_full_fix = fix_relative_phases(info_full.U, info_full.V, signs_full)
+        U_iter_fix, V_iter_fix = fix_relative_phases(info_iter.U, info_iter.V, signs_iter, allocator)
+        U_full_fix, V_full_fix = fix_relative_phases(info_full.U, info_full.V, signs_full, allocator)
 
         # check normalization of U's and V's
         Us = [info_iter.U, U_iter_fix, info_full.U, U_full_fix]

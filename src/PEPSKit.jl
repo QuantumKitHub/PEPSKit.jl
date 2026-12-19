@@ -52,7 +52,7 @@ import MPSKitModels:
     transverse_field_ising, heisenberg_XYZ, heisenberg_XXZ,
     hubbard_model, bose_hubbard_model, tj_model
 using FiniteDifferences
-using OhMyThreads: tmap, tmap!, SerialScheduler
+using OhMyThreads: tmap, tmap!, tmapreduce, SerialScheduler
 using DocStringExtensions
 
 include("Defaults.jl")  # Include first to allow for docstring interpolation with Defaults values
@@ -110,6 +110,9 @@ include("algorithms/contractions/ctmrg/renormalize_edge.jl")
 include("algorithms/contractions/ctmrg/network_value.jl")
 include("algorithms/contractions/ctmrg/gaugefix.jl")
 include("algorithms/contractions/ctmrg/characteristic_equations.jl")
+include("algorithms/contractions/ctmrg/characteristic_pullbacks/primitives.jl")
+include("algorithms/contractions/ctmrg/characteristic_pullbacks/halfinfinite.jl")
+include("algorithms/contractions/ctmrg/characteristic_pullbacks/c4v.jl")
 
 include("algorithms/contractions/absorb.jl")
 include("algorithms/contractions/absorb_weight.jl")
