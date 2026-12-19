@@ -33,11 +33,6 @@ function ProjectorAlgorithm(;
         _alg_or_nt(OrthAdjoint, decomposition_alg)
     end # TODO: how do we solve this in a proper way?
 
-    # qr-ctmrg does not need truncation or degeneracy checks
-    if alg in [:C4vQRProjector]
-        return alg_type(decomposition_algorithm)
-    end
-
     # parse truncation scheme
     truncation_strategy = if trunc isa TruncationStrategy
         trunc
@@ -47,6 +42,12 @@ function ProjectorAlgorithm(;
         throw(ArgumentError("unknown trunc $trunc"))
     end
 
+    # QR-CTMRG implicitly preserves the environment bond space
+    if alg === :C4vQRProjector
+        truncation_strategy isa FixedSpaceTruncation ||
+            throw(ArgumentError("C4vQRProjector only supports FixedSpaceTruncation."))
+        return alg_type(decomposition_algorithm)
+    end
     return alg_type(decomposition_algorithm, truncation_strategy, verbosity)
 end
 

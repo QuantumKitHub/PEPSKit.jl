@@ -56,6 +56,8 @@ end
     trunc = SiteDependentTruncation(fill(truncrank(4), 4, 1, 1))
     alg = C4vCTMRG(; projector_alg = :C4vEighProjector, trunc)
     @test_throws ArgumentError PEPSKit.truncation_strategy(alg.projector_alg)
+    @test_throws ArgumentError C4vCTMRG(; projector_alg = :C4vQRProjector, trunc)
+    @test_throws ArgumentError C4vCTMRG(; projector_alg = :C4vQRProjector, trunc = truncrank(4))
     trunc = SiteDependentTruncation(fill(truncrank(4), 2, 2, 2))
     alg = SimultaneousCTMRG(; trunc)
     @test_throws ArgumentError PEPSKit.truncation_strategy(alg.projector_alg, (1, 1, 1))
