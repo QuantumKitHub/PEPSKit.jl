@@ -47,9 +47,10 @@ between two states specified by the bond matrices `b1`, `b2`
 ```
 """
 function inner_prod(
-        benv::BondEnv{T, S}, b1::AbstractTensorMap{T, S, 1, 1}, b2::AbstractTensorMap{T, S, 1, 1}
+        benv::BondEnv{T, S}, b1::AbstractTensorMap{T, S, 1, 1}, b2::AbstractTensorMap{T, S, 1, 1};
+        allocator = DefaultAllocator()
     ) where {T <: Number, S <: ElementarySpace}
-    return @tensor conj(b1[1; 2]) * benv[1 2; 3 4] * b2[3; 4]
+    return @tensor allocator = allocator conj(b1[1; 2]) * benv[1 2; 3 4] * b2[3; 4]
 end
 
 function _fet_message(
@@ -60,7 +61,7 @@ function _fet_message(
 end
 
 """
-    fullenv_truncate(b0, benv::BondEnv, alg::FullEnvTruncation) -> U, S, V, info
+    fullenv_truncate(b0, benv::BondEnv, alg::FullEnvTruncation; allocator) -> U, S, V, info
 
 Perform full environment truncation algorithm from
 [Phys. Rev. B 98, 085155 (2018)](@cite evenbly_gauge_2018) on `benv`.
@@ -189,7 +190,8 @@ Returns the SVD result of the new bond matrix `U`, `S`, `V`, as well as an infor
 * `Δs` : Last singular value difference.
 """
 function fullenv_truncate(
-        b0::AbstractTensorMap{T, S, 1, 1}, benv::BondEnv{T, S}, alg::FullEnvTruncation
+        b0::AbstractTensorMap{T, S, 1, 1}, benv::BondEnv{T, S}, alg::FullEnvTruncation;
+        allocator = default_allocator(b0, SerialScheduler())
     ) where {T <: Number, S <: ElementarySpace}
     verbose = (alg.check_interval > 0)
     # `benv` is assumed to be positive; here we only check codomain(benv) == domain(benv).
@@ -200,28 +202,28 @@ function fullenv_truncate(
     b1 = similar(b0)
     s0 = deepcopy(s)
     Δfid, Δs, fid, fid0 = NaN, NaN, 0.0, 0.0
-    @tensor benv_b0[-1 -2] := benv[-1 -2; 3 4] * b0[3; 4]
+    @tensor allocator = allocator benv_b0[-1 -2] := benv[-1 -2; 3 4] * b0[3; 4]
     for iter in 1:(alg.maxiter)
         time0 = time()
         # update `← r -  =  ← s ← v† -`
-        @tensor r[-1 -2] := s[-1; 1] * vh[1; -2]
-        @tensor p[-1 -2] := conj(u[1; -1]) * benv_b0[1 -2]
-        @tensor B[-1 -2; -3 -4] := conj(u[1; -1]) * benv[1 -2; 3 -4] * u[3; -3]
+        @tensor allocator = allocator r[-1 -2] := s[-1; 1] * vh[1; -2]
+        @tensor allocator = allocator p[-1 -2] := conj(u[1; -1]) * benv_b0[1 -2]
+        @tensor allocator = allocator B[-1 -2; -3 -4] := conj(u[1; -1]) * benv[1 -2; 3 -4] * u[3; -3]
         twist_linearmap!(p)
         twist_linearmap!(B)
         r, info_r = linsolve(Base.Fix1(*, B), p, r, 0, 1)
-        @tensor b1[-1; -2] = u[-1; 1] * r[1 -2]
+        @tensor allocator = allocator b1[-1; -2] = u[-1; 1] * r[1 -2]
         u, s, vh = svd_trunc(b1; trunc = alg.trunc)
         # update `- l ←  =  - u ← s ←`
-        @tensor l[-1 -2] := u[-1; 1] * s[1; -2]
-        @tensor p[-1 -2] := conj(vh[-2; 2]) * benv_b0[-1 2]
-        @tensor B[-1 -2; -3 -4] := conj(vh[-2; 2]) * benv[-1 2; -3 4] * vh[-4; 4]
+        @tensor allocator = allocator l[-1 -2] := u[-1; 1] * s[1; -2]
+        @tensor allocator = allocator p[-1 -2] := conj(vh[-2; 2]) * benv_b0[-1 2]
+        @tensor allocator = allocator B[-1 -2; -3 -4] := conj(vh[-2; 2]) * benv[-1 2; -3 4] * vh[-4; 4]
         twist_linearmap!(p)
         twist_linearmap!(B)
         l, info_l = linsolve(Base.Fix1(*, B), p, l, 0, 1)
         @debug "Bond truncation info" info_l info_r
-        @tensor b1[-1; -2] = l[-1 1] * vh[1; -2]
-        _, fid = cost_function_als(benv, b0, b1)
+        @tensor allocator = allocator b1[-1; -2] = l[-1 1] * vh[1; -2]
+        _, fid = cost_function_als(benv, b0, b1; allocator)
         u, s, vh = svd_trunc!(b1; trunc = alg.trunc)
         # determine convergence
         s_nrm = norm(s0, Inf)

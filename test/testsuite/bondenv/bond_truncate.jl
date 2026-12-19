@@ -4,8 +4,8 @@ using TensorKit
 using PEPSKit
 using Adapt
 using LinearAlgebra
-using PEPSKit: bond_truncate, cost_function_als
-using PEPSKit: _combine_ket, _combine_ket_for_svd
+using PEPSKit: bond_truncate, cost_function_als, _combine_ket, default_allocator, SerialScheduler
+using PEPSKit.TensorOperations: BufferAllocator, DefaultAllocator, allocator_checkpoint!
 
 function bondenv_truncate(AT)
     return @testset "Bondenv truncation ($AT)" begin
@@ -46,10 +46,22 @@ function bondenv_truncate(AT)
                     ("ALS", ALSTruncation(; trunc, maxiter, check_interval)),
                     ("FET", FullEnvTruncation(; trunc, maxiter, check_interval, trunc_init = false)),
                 )
-                a1, ss[label], b1, info = bond_truncate(a2, b2, benv, alg)
+                allocator = default_allocator(a2, SerialScheduler())
+                cp = allocator_checkpoint!(allocator)
+                saved = bond_truncate(a2, b2, benv, alg; allocator)
+                allocator isa BufferAllocator && @test length(allocator) > 0
+                a1, ss[label], b1, info = saved
+                snapshot = deepcopy(saved)
+
+                _, s_ref, _, info_ref = bond_truncate(a2, b2, benv, alg; allocator = DefaultAllocator())
+                @test ss[label] ≈ s_ref
+                @test info.fid ≈ info_ref.fid
+
+                a1b1 = _combine_ket(a1, b1; allocator)
+                @test info.fid ≈ cost_function_als(benv, a1b1, a2b2; allocator)[2]
+                @test allocator_checkpoint!(allocator) == cp
+                @test saved == snapshot
                 @info "$label improved fidelity = $(info.fid)."
-                # display(ss[label])
-                @test info.fid ≈ cost_function_als(benv, _combine_ket(a1, b1), a2b2)[2]
                 @test info.fid > fid0
             end
             @test isapprox(ss["ALS"], ss["FET"], atol = 1.0e-3)
