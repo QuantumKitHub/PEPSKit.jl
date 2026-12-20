@@ -110,6 +110,7 @@ function leading_boundary(
         allocator = scheduler_allocator(network)
     )
     check_input(leading_boundary, network, env₀, alg)
+    alg′ = fix_spaces(alg, env₀) # a FixedSpaceTruncation keeps the spaces of env₀
     log = ignore_derivatives(() -> MPSKit.IterLog("CTMRG"))
     return with_verbosity(; alg.verbosity) do
         env = deepcopy(env₀)
@@ -122,7 +123,7 @@ function leading_boundary(
         converged = false
         for iter in 1:(alg.maxiter)
             env_prev = env
-            env, info_iter = ctmrg_iteration(network, env, alg, allocator)
+            env, info_iter = ctmrg_iteration(network, env, alg′, allocator)
             η, CS, TS = calc_convergence_lazy(env, env_prev, CS, TS, alg; exact = iter == alg.maxiter)
 
             if η ≤ alg.tol && iter ≥ alg.miniter
@@ -153,7 +154,15 @@ end
 
 Check compatibility of a given network and environment with a specified CTMRG algorithm.
 """
-function check_input(::typeof(leading_boundary), network, env, alg::CTMRGAlgorithm) end
+function check_input(::typeof(leading_boundary), network, env, alg::CTMRGAlgorithm)
+    trunc = alg.projector_alg.trunc
+    if trunc isa SiteDependentTruncation && size(trunc, 1) == 4
+        size(trunc) == size(env) || throw(
+            DimensionMismatch("The truncation array must have the same size as the environment. Expected $(size(env)), got $(size(trunc)).")
+        )
+    end
+    return nothing
+end
 @non_differentiable check_input(args...)
 
 # custom CTMRG logging

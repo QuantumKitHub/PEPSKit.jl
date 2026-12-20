@@ -1,7 +1,7 @@
 using Test
 using Random
 using PEPSKit, Adapt
-using PEPSKit: ctmrg_iteration, compute_gauge_fix_gauge, ScramblingEnvGauge, default_allocator, SerialScheduler
+using PEPSKit: ctmrg_iteration, compute_gauge_fix_gauge, ScramblingEnvGauge, default_allocator, SerialScheduler, fix_spaces
 using TensorKit
 
 # settings
@@ -24,8 +24,9 @@ function test_unitcell(
 
     allocator = default_allocator(peps, SerialScheduler())
     # apply one CTMRG iteration with fixeds
-    env′, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env, ctm_alg, allocator)
-    env″, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env′, ctm_alg, allocator) # another iteration to fix spaces
+    alg = fix_spaces(ctm_alg, env)
+    env′, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env, alg, allocator)
+    env″, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env′, alg, allocator) # another iteration to fix spaces
 
     # compute random expecation value to test matching bonds
     random_op = LocalOperator(
