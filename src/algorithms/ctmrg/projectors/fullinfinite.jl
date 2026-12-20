@@ -36,26 +36,9 @@ end
 
 PROJECTOR_SYMBOLS[:FullInfiniteProjector] = FullInfiniteProjector
 
-function compute_projector(enlarged_corners, alg::FullInfiniteProjector, allocator)
-    halfinf_left = half_infinite_environment(enlarged_corners[1], enlarged_corners[2])
-    halfinf_right = half_infinite_environment(enlarged_corners[3], enlarged_corners[4])
-
-    # SVD full-infinite environment
-    fullinf = full_infinite_environment(halfinf_left, halfinf_right)
-    svd_alg = decomposition_algorithm(alg)
-    U, S, V, truncation_error = svd_trunc!(normalize(fullinf), svd_alg)
-
-    # get some decomposition info
-    truncation_error = truncation_error / norm(S) # normalize truncation error
-
-    # Check for degenerate singular values
-    Zygote.isderiving() && ignore_derivatives() do
-        if alg.verbosity > 0 && is_degenerate_spectrum(S)
-            svals = TensorKit.SectorDict(c => diag(b) for (c, b) in blocks(S))
-            @warn("degenerate singular values detected: ", svals)
-        end
-    end
-
-    P_left, P_right = contract_projectors(U, S, V, halfinf_left, halfinf_right, allocator)
-    return (P_left, P_right), (; U, S, V, truncation_error)
+"""Contract the two pairs of adjacent corners into half-infinite environments."""
+function _projector_factors(getcorner, co, co′, dims, ::FullInfiniteProjector)
+    left = half_infinite_environment(getcorner(_prev_coordinate(co, dims...)), getcorner(co))
+    right = half_infinite_environment(getcorner(co′), getcorner(_next_coordinate(co′, dims...)))
+    return left, right
 end

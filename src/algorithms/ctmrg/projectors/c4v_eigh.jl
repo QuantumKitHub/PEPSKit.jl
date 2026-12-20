@@ -23,7 +23,7 @@ Construct the C₄ᵥ `eigh`-based projector algorithm based on the following ke
     - `:trunctol` : Additionally supply singular value cutoff `η`; truncate such that every retained singular value is larger than `η`
 * `verbosity::Int=$(Defaults.projector_verbosity)` : Projector output verbosity which can be:
     0. Suppress output information
-    1. Print singular value degeneracy warnings
+    1. Print eigenvalue degeneracy warnings
 """
 struct C4vEighProjector{S <: EighAdjoint, T} <: ProjectorAlgorithm
     decomposition_alg::S
@@ -58,18 +58,8 @@ Compute the C₄ᵥ projector from `eigh` decomposing the Hermitian `enlarged_co
 Return the projector and decomposition diagnostics used to renormalize the corner.
 """
 function c4v_projector!(enlarged_corner, alg::C4vEighProjector)
-    alg = _set_decomposition_truncation(alg, truncation_strategy(alg))
-    eigh_alg = decomposition_algorithm(alg)
-
+    eigh_alg = decomposition_algorithm(alg, alg.trunc)
     D, V, truncation_error = eigh_trunc!(enlarged_corner, eigh_alg)
-
-    # Check for degenerate eigenvalues
-    Zygote.isderiving() && ignore_derivatives() do
-        if alg.verbosity > 0 && is_degenerate_spectrum(D)
-            vals = TensorKit.SectorDict(c => diag(b) for (c, b) in blocks(D))
-            @warn("degenerate eigenvalues detected: ", vals)
-        end
-    end
-
+    _check_degeneracy(D, alg, "eigenvalues")
     return V, (; contraction_metrics = (; truncation_error), D, V)
 end

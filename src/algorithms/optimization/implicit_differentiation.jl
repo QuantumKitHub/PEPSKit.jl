@@ -204,9 +204,9 @@ Evaluating the gradient of the cost function for CTMRG:
 
 _scrambling_env_gauge(::CTMRGAlgorithm) = ScramblingEnvGauge()
 
+"""Fix the projector truncation to the converged environment spaces for differentiation."""
 function _set_fixed_truncation(alg::CTMRGAlgorithm, env)
-    alg_fixed = @set alg.projector_alg = _set_truncation(alg.projector_alg, FixedSpaceTruncation())
-    return fix_spaces(alg_fixed, env)
+    return @set alg.projector_alg = _set_truncation(alg.projector_alg, _fixedspace_truncation(env))
 end
 
 # compute the CTMRG gradient through fixed-point differentiation
