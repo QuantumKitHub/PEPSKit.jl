@@ -122,13 +122,7 @@ function enzyme_ctmrg_pepo_fixed_point(AT)
             function energ(ψ)
                 n2 = InfiniteSquareNetwork(ψ)
                 env2′, info = PEPSKit.hook_pullback(leading_boundary, env2, n2, ctm_alg; alg_rrule = gradient_alg)
-                n3 = InfiniteSquareNetwork(ψ, T)::InfiniteSquareNetwork{
-                    Tuple{
-                        TensorMap{ComplexF64, ComplexSpace, 1, 4, Vector{ComplexF64}},
-                        TensorMap{ComplexF64, ComplexSpace, 1, 4, Vector{ComplexF64}},
-                        TensorMap{ComplexF64, ComplexSpace, 2, 4, Vector{ComplexF64}},
-                    },
-                }
+                n3 = InfiniteSquareNetwork(ψ, T)::InfiniteSquareNetwork{Tuple{eltype(ψ), eltype(ψ), eltype(T)}}
                 env3′, info = PEPSKit.hook_pullback(leading_boundary, env3, n3, ctm_alg; alg_rrule = gradient_alg)
                 PEPSKit.ignore_derivatives() do
                     PEPSKit.update!(env2, env2′)
