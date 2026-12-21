@@ -53,6 +53,10 @@ function test_unitcell(
     @test space.(fixed.corners) == space.(env′.corners)
     @test space.(fixed.edges) == space.(env′.edges)
 
+    doubled_env = CTMRGEnv(repeat(env′.corners, 1, 1, 2), repeat(env′.edges, 1, 1, 2))
+    @test_throws ArgumentError gauge_fix(env″, doubled_env, gauges, allocator)
+    @test_throws ArgumentError gauge_fix(env″, env′, gauges[:, :, 1:1], allocator)
+
     if alg isa SimultaneousCTMRG
         U, V = @testinferred apply_bond_gauges(info.U, info.V, gauges, allocator)
         @test space.(U) == space.(info.U)

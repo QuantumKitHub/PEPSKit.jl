@@ -10,6 +10,17 @@ asymmetric CTMRG algorithms using multi-site unit cell transfer matrices.
 """
 struct ScramblingEnvGauge end
 
+"""Preserve the environment symmetry while allowing the gauged tensor types to change."""
+_rebuild_env(::CTMRGEnv, corners, edges) = CTMRGEnv(corners, edges)
+_rebuild_env(::C4vCTMRGEnv, corners, edges) = C4vCTMRGEnv(corners, edges)
+
+"""Rescale each corner and edge to have unit overlap with its reference tensor."""
+function normalize_overlaps(aligned::AbstractCTMRGEnv, envprev::AbstractCTMRGEnv)
+    corners = aligned.corners .* inv.(dot.(envprev.corners, aligned.corners))
+    edges = aligned.edges .* inv.(dot.(envprev.edges, aligned.edges))
+    return _rebuild_env(aligned, corners, edges)
+end
+
 """
 $(SIGNATURES)
 
@@ -25,10 +36,21 @@ function gauge_fix(
     return gauge_fix(envfinal, envprev, gauges, allocator)
 end
 
-"""Apply the bond gauges and compute tensor overlaps with the reference environment."""
-function gauge_fix(env::AbstractCTMRGEnv, envprev::AbstractCTMRGEnv, gauges::AbstractArray, allocator)
+"""Apply the bond gauges and normalize overlaps with the reference environment."""
+function gauge_fix(env::AbstractCTMRGEnv, envprev::AbstractCTMRGEnv, gauges::Array, allocator)
+    check_input(gauge_fix, env, envprev, gauges)
     aligned = apply_bond_gauges(env, gauges, allocator)
     return normalize_overlaps(aligned, envprev)
+end
+
+"""Check array sizes before applying precomputed gauges and broadcasting overlaps."""
+function check_input(
+        ::typeof(gauge_fix), env::AbstractCTMRGEnv, envprev::AbstractCTMRGEnv, gauges::Array
+    )
+    size(env) == size(envprev) || throw(ArgumentError("Environment sizes must match"))
+    size(gauges) == size(env.edges) ||
+        throw(ArgumentError("The bond gauges must have the same size as the environment edges"))
+    return nothing
 end
 
 """Check that both environments have matching tensor spaces before solving for the bond gauges."""
@@ -36,7 +58,7 @@ function check_input(
         ::typeof(gauge_fix), envfinal::AbstractCTMRGEnv, envprev::AbstractCTMRGEnv, ::ScramblingEnvGauge
     )
     for (final, prev) in ((envfinal.corners, envprev.corners), (envfinal.edges, envprev.edges))
-        axes(final) == axes(prev) && all(i -> space(final[i]) == space(prev[i]), eachindex(final)) ||
+        size(final) == size(prev) && all(i -> space(final[i]) == space(prev[i]), eachindex(final)) ||
             throw(ArgumentError("Spaces of envfinal and envprev are not the same"))
     end
     return nothing
@@ -197,10 +219,6 @@ function _incoming_gauge(gauges, I::CartesianIndex{3})
     return gauges[I[1], r, c]
 end
 
-"""Preserve the environment symmetry while allowing the gauged tensor types to change."""
-_rebuild_env(::CTMRGEnv, corners, edges) = CTMRGEnv(corners, edges)
-_rebuild_env(::C4vCTMRGEnv, corners, edges) = C4vCTMRGEnv(corners, edges)
-
 """Apply the bond gauges to each stored corner and edge, including the single C₄ᵥ corner."""
 function apply_bond_gauges(env::AbstractCTMRGEnv, gauges, allocator)
     corners, edges = env.corners, env.edges
@@ -226,13 +244,6 @@ function apply_bond_gauges(
         return _incoming_gauge(gauges, I) * V[I]
     end
     return U_fixed, V_fixed
-end
-
-"""Rescale each corner and edge to have unit overlap with its reference tensor."""
-function normalize_overlaps(aligned::AbstractCTMRGEnv, envprev::AbstractCTMRGEnv)
-    corners = aligned.corners .* inv.(dot.(envprev.corners, aligned.corners))
-    edges = aligned.edges .* inv.(dot.(envprev.edges, aligned.edges))
-    return _rebuild_env(aligned, corners, edges)
 end
 
 """
