@@ -1,4 +1,5 @@
 using Test
+using TestExtras: @testinferred
 using Random
 using LinearAlgebra: dot
 using PEPSKit, Adapt
@@ -45,15 +46,15 @@ function test_unitcell(
     @test expectation_value(peps, random_op, env) isa Number
     @test expectation_value(peps, random_op, env′) isa Number
 
-    gauges = compute_bond_gauges(env″, env′, ScramblingEnvGauge(), allocator)
-    fixed = gauge_fix(env″, env′, gauges, allocator)
+    gauges = @testinferred compute_bond_gauges(env″, env′, ScramblingEnvGauge(), allocator)
+    fixed = @testinferred gauge_fix(env″, env′, gauges, allocator)
     @test all(dot.(env′.corners, fixed.corners) .≈ 1)
     @test all(dot.(env′.edges, fixed.edges) .≈ 1)
     @test space.(fixed.corners) == space.(env′.corners)
     @test space.(fixed.edges) == space.(env′.edges)
 
     if alg isa SimultaneousCTMRG
-        U, V = apply_bond_gauges(info.U, info.V, gauges, allocator)
+        U, V = @testinferred apply_bond_gauges(info.U, info.V, gauges, allocator)
         @test space.(U) == space.(info.U)
         @test space.(V) == space.(info.V)
     end

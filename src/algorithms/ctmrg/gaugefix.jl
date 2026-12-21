@@ -51,13 +51,24 @@ end
 function compute_bond_gauges(envfinal::E, envprev::E, alg::ScramblingEnvGauge, allocator) where {E <: AbstractCTMRGEnv}
     check_input(gauge_fix, envfinal, envprev, alg)
     rows, cols = size(envfinal.edges)[2:3]
-    lines = map(1:4) do dir
-        nlines = dir in (NORTH, SOUTH) ? rows : cols
-        return map(i -> _bond_gauges_line(envfinal, envprev, dir, i, allocator), 1:nlines)
+    # Infer the gauge type from the first row, since even real edges can give complex gauges.
+    firstrow = _bond_gauges_line(envfinal, envprev, NORTH, 1, allocator)
+    gauges = similar(envfinal.edges, eltype(firstrow))
+    gauges[NORTH, 1, :] = firstrow
+    for dir in 1:4
+        horizontal = dir in (NORTH, SOUTH)
+        nlines = horizontal ? rows : cols
+        firstline = dir == NORTH ? 2 : 1
+        for i in firstline:nlines
+            line = _bond_gauges_line(envfinal, envprev, dir, i, allocator)
+            if horizontal
+                gauges[dir, i, :] = line
+            else
+                gauges[dir, :, i] = line
+            end
+        end
     end
-    return map(eachcoordinate(envfinal, 1:4)) do (dir, r, c)
-        return dir in (NORTH, SOUTH) ? lines[dir][r][c] : lines[dir][c][r]
-    end
+    return gauges
 end
 
 # gauge transformations relating the edges of `envprev` and `envfinal` along row `i` (north
@@ -161,10 +172,8 @@ end
 end
 
 function initialize_right_fixedpoint(tops, bottoms)
-    ρ0 = randn(
-        TensorKit.promote_storagetype(tops...), space(tops[end], numind(tops[end]))' ← space(bottoms[end], numind(bottoms[end]))'
-    )
-    return ρ0
+    top, bottom = last(tops), last(bottoms)
+    return randn(storagetype(top), domain(top) ← domain(bottom))
 end
 function right_transfermatrix_fixedpoint(
         tops, bottoms, alg = Arnoldi(),
@@ -194,15 +203,16 @@ _rebuild_env(::C4vCTMRGEnv, corners, edges) = C4vCTMRGEnv(corners, edges)
 
 """Apply the bond gauges to each stored corner and edge, including the single C₄ᵥ corner."""
 function apply_bond_gauges(env::AbstractCTMRGEnv, gauges, allocator)
-    corners = map(CartesianIndices(env.corners)) do I
+    corners, edges = env.corners, env.edges
+    aligned_corners = map(CartesianIndices(corners)) do I
         d, r, c = Tuple(I)
         σ_out = gauges[_prev(d, 4), r, c]
-        return fix_gauge_corner(env.corners[I], σ_out, _incoming_gauge(gauges, I), allocator)
+        return fix_gauge_corner(corners[I], σ_out, _incoming_gauge(gauges, I), allocator)
     end
-    edges = map(CartesianIndices(env.edges)) do I
-        return fix_gauge_edge(env.edges[I], gauges[I], _incoming_gauge(gauges, I), allocator)
+    aligned_edges = map(CartesianIndices(edges)) do I
+        return fix_gauge_edge(edges[I], gauges[I], _incoming_gauge(gauges, I), allocator)
     end
-    return _rebuild_env(env, corners, edges)
+    return _rebuild_env(env, aligned_corners, aligned_edges)
 end
 
 """Apply opposite gauges to the left and right singular vectors on each projector bond."""
