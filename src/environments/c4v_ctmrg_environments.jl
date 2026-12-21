@@ -132,6 +132,8 @@ C4vCTMRGEnv(env::C4vCTMRGEnv) = C4vCTMRGEnv(env.corners, env.edges)
 
 @non_differentiable C4vCTMRGEnv(state::Union{InfinitePartitionFunction, InfinitePEPS}, args...)
 
+_rebuild_env(::C4vCTMRGEnv, corners, edges) = C4vCTMRGEnv(corners, edges)
+
 # Custom adjoint for C4vCTMRGEnv constructor, needed for fixed-point differentiation
 function ChainRulesCore.rrule(
         ::Type{C4vCTMRGEnv}, corners::Array{C, 3}, edges::Array{T, 3}

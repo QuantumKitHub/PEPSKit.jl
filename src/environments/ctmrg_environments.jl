@@ -241,6 +241,9 @@ CTMRGEnv(env::CTMRGEnv) = CTMRGEnv(env.corners, env.edges)
 
 @non_differentiable CTMRGEnv(state::Union{InfinitePartitionFunction, InfinitePEPS}, args...)
 
+"""Reconstruct the same kind of environment, inferring the new tensor types."""
+_rebuild_env(::CTMRGEnv, corners, edges) = CTMRGEnv(corners, edges)
+
 function TensorKit.storagetype(::Type{<:AbstractCTMRGEnv{C, E}}) where {C, E}
     T = promote_type(scalartype(C), scalartype(E))
     return TensorKit.promote_storagetype(T, C, E)

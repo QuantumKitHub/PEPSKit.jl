@@ -10,10 +10,6 @@ asymmetric CTMRG algorithms using multi-site unit cell transfer matrices.
 """
 struct ScramblingEnvGauge end
 
-"""Preserve the environment symmetry while allowing the gauged tensor types to change."""
-_rebuild_env(::CTMRGEnv, corners, edges) = CTMRGEnv(corners, edges)
-_rebuild_env(::C4vCTMRGEnv, corners, edges) = C4vCTMRGEnv(corners, edges)
-
 """Rescale each corner and edge to have unit overlap with its reference tensor."""
 function normalize_overlaps(aligned::AbstractCTMRGEnv, envprev::AbstractCTMRGEnv)
     corners = aligned.corners .* inv.(dot.(envprev.corners, aligned.corners))
