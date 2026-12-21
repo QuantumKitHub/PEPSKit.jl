@@ -44,7 +44,7 @@ function _leading_boundary_augmented(config, envinit::Annotation, state::Annotat
     allocator = PEPSKit.scheduler_allocator(state.val)
     env, info = MPSKit.leading_boundary(envinit.val, state.val, alg.val; allocator)
     env = _unshare(env)
-    alg_fixed = PEPSKit._set_fixed_truncation(alg.val)
+    alg_fixed = PEPSKit._set_fixed_truncation(alg.val, env)
     alg_gauge = PEPSKit._scrambling_env_gauge(alg.val)
     env_conv, _ = PEPSKit.ctmrg_iteration(InfiniteSquareNetwork(state.val), env, alg_fixed, allocator)
     shadow = EnzymeRules.needs_shadow(config) ? Enzyme.make_zero((env, info)) : nothing
