@@ -520,9 +520,18 @@ function _rrule(
         allocator = scheduler_allocator(state)
     )
     _check_algorithm_combination(alg, gradmode)
-
     env, = leading_boundary(envinit, state, alg; allocator)
+    return _implicit_rrule(gradmode, env, state, alg, allocator)
+end
 
+"""
+    _implicit_rrule(gradmode::ImplicitGradient, env, state, alg, allocator) -> (env′, info′), pullback
+
+The implicit-gradient pullback of `leading_boundary` at its converged environment `env`, and
+the environment and characteristic-root info it returns in place of the primal. The pullback
+maps `(Δenv, Δinfo)` to `(NoTangent(), ZeroTangent(), Δstate, NoTangent())`.
+"""
+function _implicit_rrule(gradmode::ImplicitGradient, env::C4vCTMRGEnv, state, alg::C4vCTMRG, allocator)
     (; env_fixed, info, C, E, U, UL) = _c4v_characteristic_root(state, env, alg, allocator)
 
     # hand-written pullbacks of the characteristic equations at their root
@@ -723,7 +732,12 @@ function PEPSKit._rrule(
         allocator = scheduler_allocator(state)
     )
     env, = leading_boundary(envinit, state, alg; allocator)
-
+    return _implicit_rrule(gradmode, env, state, alg, allocator)
+end
+function _implicit_rrule(
+        gradmode::ImplicitGradient, env::AbstractCTMRGEnv, state,
+        alg::SimultaneousCTMRG{<:HalfInfiniteProjector}, allocator
+    )
     (; info, C̃, Ẽ, s, U, V, is) = _halfinfinite_characteristic_root(state, env, alg, allocator)
 
     # variables of the characteristic equations, living in the full projector spaces and
