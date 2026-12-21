@@ -107,7 +107,7 @@ function _halfinfinite_characteristic_pullback(cache, ΔF, ::Val{state}) where {
     Δis = zeros_like(is)
     ΔisqsR = zeros_like(isqsR)
     ΔisqsL = zeros_like(isqsL)
-    ΔO = state ? map(zeros_like, Or) : nothing
+    ΔO = state ? map(O -> _zero_localsandwich(O, T), Or) : nothing
 
     for co in coordinates
         prev = _prev_coordinate(co, nrows, ncols)
@@ -267,7 +267,7 @@ back and summed over the four directions in scalar type `T`.
 """
 function _state_pullback_sum(ΔO, Or, T, coordinates)
     Os = Or[1, :, :]
-    ΔOs = map(O -> map(x -> zerovector(x, T), O), Os)
+    ΔOs = map(O -> _zero_localsandwich(O, T), Os)
     for (dir, r, c) in coordinates
         Δc = ΔO[dir, r, c]
         for _ in 1:(dir - 1)
