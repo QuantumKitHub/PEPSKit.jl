@@ -7,7 +7,7 @@ is_buildkite = get(ENV, "BUILDKITE", "false") == "true"
 if !is_buildkite
     @testset "Truncation strategy from symbol" begin
         V = ℂ^4
-        truncs = fill(truncrank(4), 2, 1, 1)
+        truncs = fill(truncrank(4), 4, 1, 1)
         # (symbol, η, expected strategy without η, expected strategy with η)
         cases = (
             (:notrunc, 4, notrunc(), nothing),

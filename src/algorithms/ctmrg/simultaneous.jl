@@ -56,68 +56,13 @@ function ctmrg_iteration(network, env::CTMRGEnv, alg::SimultaneousCTMRG, allocat
     return env′, info
 end
 
-# Work-around to stop Zygote from choking on first execution (sometimes)
-# Split up map returning projectors and info into separate arrays
-function _split_proj_and_info(proj_and_info)
-    P_left = map(x -> x[1][1], proj_and_info)
-    P_right = map(x -> x[1][2], proj_and_info)
-    truncation_error = maximum(x -> x[2].truncation_error, proj_and_info)
-    U = map(x -> x[2].U, proj_and_info)
-    S = map(x -> x[2].S, proj_and_info)
-    V = map(x -> x[2].V, proj_and_info)
-    info = (; truncation_error, U, S, V)
-    return (P_left, P_right), info
-end
-
-"""
-    simultaneous_projectors(enlarged_corners::Array{E,3}, env::CTMRGEnv, alg::ProjectorAlgorithm, allocator)
-    simultaneous_projectors(coordinate, enlarged_corners::Array{E,3}, alg::ProjectorAlgorithm, allocator)
-
-Compute CTMRG projectors in the `:SimultaneousCTMRG` scheme either for all provided
-enlarged corners or on a specific `coordinate`.
-"""
+"""Compute projectors for every bond using the precomputed enlarged corners."""
 function simultaneous_projectors(
         enlarged_corners::Array{E, 3}, env::CTMRGEnv, alg::ProjectorAlgorithm, allocator
     ) where {E}
-    coordinates = eachcoordinate(env, 1:4)
-    T_dst = Base.promote_op(
-        simultaneous_projectors,
-        NTuple{3, Int}, typeof(enlarged_corners), typeof(env), typeof(alg), typeof(allocator)
-    )
-    proj_and_info′ = similar(coordinates, T_dst)
-    proj_and_info::typeof(proj_and_info′) =
-        dtmap!!(proj_and_info′, coordinates) do coordinate
-        return simultaneous_projectors(coordinate, enlarged_corners, env, alg, allocator)
+    return _projectors(eachcoordinate(env, 1:4), size(env)[2:3], alg, allocator) do co
+        return enlarged_corners[co...]
     end
-    return _split_proj_and_info(proj_and_info)
-end
-function simultaneous_projectors(
-        coordinate, enlarged_corners::Array{E, 3}, env, alg::HalfInfiniteProjector, allocator
-    ) where {E}
-    coordinate′ = _next_coordinate(coordinate, size(env)[2:3]...)
-    edge_coordinate = (coordinate[1], coordinate′[2:3]...)
-    trunc = truncation_strategy(alg, edge_coordinate)
-    alg′ = _set_decomposition_truncation(alg, trunc)
-    ec = (enlarged_corners[coordinate...], enlarged_corners[coordinate′...])
-    return compute_projector(ec, alg′, allocator)
-end
-function simultaneous_projectors(
-        coordinate, enlarged_corners::Array{E, 3}, env, alg::FullInfiniteProjector, allocator
-    ) where {E}
-    rowsize, colsize = size(env)[2:3]
-    coordinate2 = _next_coordinate(coordinate, rowsize, colsize)
-    coordinate3 = _next_coordinate(coordinate2, rowsize, colsize)
-    coordinate4 = _next_coordinate(coordinate3, rowsize, colsize)
-    edge_coordinate = (coordinate[1], coordinate2[2:3]...)
-    trunc = truncation_strategy(alg, edge_coordinate)
-    alg′ = _set_decomposition_truncation(alg, trunc)
-    ec = (
-        enlarged_corners[coordinate4...],
-        enlarged_corners[coordinate...],
-        enlarged_corners[coordinate2...],
-        enlarged_corners[coordinate3...],
-    )
-    return compute_projector(ec, alg′, allocator)
 end
 
 """

@@ -1,4 +1,5 @@
 using Test, Random
+using TestExtras: @testinferred
 using TensorKit
 using PEPSKit
 
@@ -28,8 +29,10 @@ peps_rect = InfinitePEPS(randn, ComplexF64, fill(ℂ^2, 2, 3), [ℂ^2 ℂ^3 ℂ^
     @testset "$ctmrg_alg, $projector_alg" for ctmrg_alg in (SimultaneousCTMRG, SequentialCTMRG),
             projector_alg in (:HalfInfiniteProjector, :FullInfiniteProjector)
         alg = ctmrg_alg(; projector_alg, trunc)
-        env, = PEPSKit.ctmrg_iteration(network, env0, alg, allocator)
+        env, = @testinferred PEPSKit.ctmrg_iteration(network, env0, alg, allocator)
         @test edgespaces(env) == targets
+        fixed = @testinferred PEPSKit._set_fixed_truncation(alg, env0)
+        @test map(t -> t.space, fixed.projector_alg.trunc.truncs) == edgespaces(env0)
     end
 
     # environment bond truncations rotate along with the environment
@@ -51,14 +54,14 @@ end
         @test_throws DimensionMismatch leading_boundary(env, peps_rect, ctor(; trunc, maxiter = 1))
     end
     # FixedSpaceTruncation is replaced by the spaces of the initial environment in `leading_boundary`
-    @test_throws ArgumentError PEPSKit.truncation_strategy(SimultaneousCTMRG().projector_alg, (1, 1, 1))
+    projector = HalfInfiniteProjector()
+    @test_throws ArgumentError PEPSKit.decomposition_algorithm(projector, projector.trunc)
     # no environment coordinates in C4vCTMRG, no environment bonds in a PEPS-bond truncation
     trunc = SiteDependentTruncation(fill(truncrank(4), 4, 1, 1))
-    alg = C4vCTMRG(; projector_alg = :C4vEighProjector, trunc)
-    @test_throws ArgumentError PEPSKit.truncation_strategy(alg.projector_alg)
+    @test_throws ArgumentError C4vCTMRG(; projector_alg = :C4vEighProjector, trunc)
     @test_throws ArgumentError C4vCTMRG(; projector_alg = :C4vQRProjector, trunc)
     @test_throws ArgumentError C4vCTMRG(; projector_alg = :C4vQRProjector, trunc = truncrank(4))
     trunc = SiteDependentTruncation(fill(truncrank(4), 2, 2, 2))
-    alg = SimultaneousCTMRG(; trunc)
-    @test_throws ArgumentError PEPSKit.truncation_strategy(alg.projector_alg, (1, 1, 1))
+    @test_throws ArgumentError SimultaneousCTMRG(; trunc)
+    @test_throws ArgumentError SequentialCTMRG(; trunc)
 end

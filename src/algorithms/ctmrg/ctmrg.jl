@@ -156,7 +156,7 @@ Check compatibility of a given network and environment with a specified CTMRG al
 """
 function check_input(::typeof(leading_boundary), network, env, alg::CTMRGAlgorithm)
     trunc = alg.projector_alg.trunc
-    if trunc isa SiteDependentTruncation && size(trunc, 1) == 4
+    if trunc isa SiteDependentTruncation
         size(trunc) == size(env) || throw(
             DimensionMismatch("The truncation array must have the same size as the environment. Expected $(size(env)), got $(size(trunc)).")
         )
