@@ -201,6 +201,26 @@ function MPSKit.timestep(
     end
 end
 
+"""Log the weight change and, when a Hamiltonian is supplied, the energy per site."""
+function _log_su_progress(state::SUState, env0::SUWeight, H, diff, elapsed)
+    (; iter, psi, env) = state
+    @log_convergence "Space of x-weight at [1, 1] = $(space(env[1, 1, 1], 1))"
+    if isnothing(H)
+        @log_convergence @sprintf(
+            "SU iter %-7d: |Δλ| = %.3e. Time = %.3f s/it",
+            iter, compare_weights(env0, env), elapsed
+        )
+    else
+        # TODO: convert to BPEnv instead
+        energy = real(expectation_value(psi, H, CTMRGEnv(env))) / prod(size(psi))
+        @log_convergence @sprintf(
+            "SU iter %-7d: E ≈ %.5f, |Δλ| = %.3e. Time = %.3f s/it",
+            iter, energy, diff, elapsed
+        )
+    end
+    return nothing
+end
+
 """
     time_evolve(it; verbosity = 2, check_interval = 500) -> (psi, env, info)
     time_evolve(it, H; tol = 1.0e-8, verbosity = 2, check_interval = 500) -> (psi, env, info)
@@ -220,30 +240,8 @@ function MPSKit.time_evolve(
         it::TimeEvolver{<:SimpleUpdate};
         verbosity::Int = 2, check_interval::Int = 500
     )
-    @assert check_interval >= 0
     return with_verbosity(; verbosity) do
-        time_start = time()
-        @log_initialization "--- Time evolution (simple update), dt = $(it.dt) ---"
-        env0, time0 = it.state.env, time()
-        for (psi, env, info) in it
-            iter = it.state.iter
-            stop = (iter == it.nstep)
-            showinfo = (check_interval > 0) &&
-                ((iter % check_interval == 0) || (iter == 1) || stop)
-            time1 = time()
-            if showinfo
-                @log_convergence "Space of x-weight at [1, 1] = $(space(env[1, 1, 1], 1))"
-                @log_convergence @sprintf("SU iter %-7d: |Δλ| = %.3e. Time = %.3f s/it", iter, compare_weights(env0, env), time1 - time0)
-            end
-            if stop
-                time_end = time()
-                @log_convergence @sprintf("Time evolution finished in %.2f s", time_end - time_start)
-                return psi, env, info
-            else
-                env0 = env
-            end
-            time0 = time()
-        end
+        _time_evolve(it; check_interval)
     end
 end
 
@@ -251,44 +249,41 @@ function MPSKit.time_evolve(
         it::TimeEvolver{<:SimpleUpdate, G, S}, H::LocalOperator;
         tol::Float64 = 1.0e-8, verbosity::Int = 2, check_interval::Int = 500
     ) where {G, S <: SUState{<:InfinitePEPS}}
-    @assert check_interval >= 0
+    @assert it.alg.imaginary_time "Only imaginary time evolution of InfinitePEPS allows convergence checking."
     return with_verbosity(; verbosity) do
-        time_start = time()
-        @log_initialization "--- Time evolution (simple update), dt = $(it.dt) ---"
-        @assert it.alg.imaginary_time "Only imaginary time evolution of InfinitePEPS allows convergence checking."
-        env0, time0 = it.state.env, time()
-        for (psi, env, info) in it
-            iter = it.state.iter
-            diff = compare_weights(env0, env)
-            stop = (iter == it.nstep) || (diff < tol)
-            showinfo = (check_interval > 0) &&
-                ((iter % check_interval == 0) || (iter == 1) || stop)
-            time1 = time()
-            if showinfo
-                # TODO: convert to BPEnv instead
-                ctmenv = CTMRGEnv(env)
-                energy = real(expectation_value(psi, H, ctmenv)) / prod(size(psi))
-                @log_convergence "Space of x-weight at [1, 1] = $(space(env[1, 1, 1], 1))"
-                @log_convergence @sprintf(
-                    "SU iter %-7d: E ≈ %.5f, |Δλ| = %.3e. Time = %.3f s/it",
-                    iter, energy, diff, time1 - time0
-                )
-            end
-            if (iter == it.nstep) && (diff >= tol)
-                @warn "SU: bond weights have not converged."
-            end
-            if diff < tol
-                @log_convergence "SU: bond weights have converged."
-            end
-            if stop
-                time_end = time()
-                @log_convergence @sprintf("Time evolution finished in %.2f s", time_end - time_start)
-                return psi, env, info
-            else
-                env0 = env
-            end
-            time0 = time()
+        _time_evolve(it; H, tol, check_interval)
+    end
+end
+
+"""Run simple update, checking weight convergence at every step when a Hamiltonian is supplied."""
+function _time_evolve(
+        it::TimeEvolver{<:SimpleUpdate}; H = nothing, tol = nothing, check_interval::Int
+    )
+    @assert check_interval >= 0
+    time_start = time()
+    @log_initialization "--- Time evolution (simple update), dt = $(it.dt) ---"
+    env0, time0 = it.state.env, time()
+    for (psi, env, info) in it
+        iter = it.state.iter
+        diff = isnothing(H) ? nothing : compare_weights(env0, env)
+        converged = !isnothing(diff) && diff < tol
+        stop = converged || iter == it.nstep
+
+        if check_interval > 0 && (iter == 1 || stop || iter % check_interval == 0)
+            _log_su_progress(it.state, env0, H, diff, time() - time0)
         end
+        if !stop
+            env0, time0 = env, time()
+            continue
+        end
+
+        if converged
+            @log_convergence "SU: bond weights have converged."
+        elseif !isnothing(diff) && diff >= tol
+            @warn "SU: bond weights have not converged."
+        end
+        @log_convergence @sprintf("Time evolution finished in %.2f s", time() - time_start)
+        return psi, env, info
     end
 end
 
