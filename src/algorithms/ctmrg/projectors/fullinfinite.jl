@@ -36,14 +36,14 @@ end
 
 PROJECTOR_SYMBOLS[:FullInfiniteProjector] = FullInfiniteProjector
 
-function compute_projector(enlarged_corners, alg::FullInfiniteProjector)
+function compute_projector(enlarged_corners, alg::FullInfiniteProjector, allocator)
     halfinf_left = half_infinite_environment(enlarged_corners[1], enlarged_corners[2])
     halfinf_right = half_infinite_environment(enlarged_corners[3], enlarged_corners[4])
 
     # SVD full-infinite environment
     fullinf = full_infinite_environment(halfinf_left, halfinf_right)
     svd_alg = decomposition_algorithm(alg)
-    U, S, V, truncation_error = svd_trunc!(fullinf / norm(fullinf), svd_alg)
+    U, S, V, truncation_error = svd_trunc!(normalize(fullinf), svd_alg)
 
     # get some decomposition info
     truncation_error = truncation_error / norm(S) # normalize truncation error
@@ -56,6 +56,6 @@ function compute_projector(enlarged_corners, alg::FullInfiniteProjector)
         end
     end
 
-    P_left, P_right = contract_projectors(U, S, V, halfinf_left, halfinf_right)
+    P_left, P_right = contract_projectors(U, S, V, halfinf_left, halfinf_right, allocator)
     return (P_left, P_right), (; U, S, V, truncation_error)
 end

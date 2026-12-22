@@ -16,13 +16,13 @@ Evaluate a dense or MPO term, using exact single-site contractions and routing l
 function local_expectation_value(
         sites::Vector{CartesianIndex{2}}, ρ::InfinitePEPO,
         term::Union{AbstractTensorMap, MPOTerm}, env::CTMRGEnv,
-        alg::BoundaryMPSContract,
+        alg::BoundaryMPSContract, allocator,
     )
     if _local_term_iszero(term)
         return zero(promote_type(scalartype(ρ), scalartype(env), scalartype(term)))
     end
     if length(sites) == 1
-        return local_expectation_value(sites, ρ, term, env, ExactContract())
+        return local_expectation_value(sites, ρ, term, env, ExactContract(), allocator)
     end
     routed = _route_mpo_term(sites, term, physicalspace(ρ))
     return _expectation_value(ρ, routed, env, alg)

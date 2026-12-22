@@ -17,12 +17,14 @@ using MatrixAlgebraKit: svd_pullback!, svd_trunc_pullback!
 using TensorKit
 using TensorKit: AdjointTensorMap, SectorDict
 using TensorKit: throw_invalid_innerproduct, similarstoragetype
-using TensorKit.Factorizations: TruncationSpace, _notrunc_ind
+using TensorKit.Factorizations: TruncationSpace
 
 using KrylovKit
 using KrylovKit: Lanczos, BlockLanczos
 
 using TensorOperations, OptimKit
+using TensorOperations: DefaultAllocator, DefaultBackend, tensoralloc_add, tensoralloc_contract
+using TensorKit.Strided: StridedView, sreshape
 import OptimKit: fixedpoint
 using ChainRulesCore, Zygote
 import TupleTools
@@ -34,6 +36,7 @@ using MPSKit:
 using MPSKit: InfiniteEnvironments
 using MPSKit: DynamicTol
 using MPSKit.DynamicTols: adapt_solver
+using MPSKit: default_allocator
 using MPSKit: @log_initialization, @log_iteration, @log_convergence, @log_nonconvergence
 using MPSKit.IterativeLoggers: with_verbosity
 import MPSKit.DynamicTols: _updatetol
@@ -52,7 +55,7 @@ import MPSKitModels:
     transverse_field_ising, heisenberg_XYZ, heisenberg_XXZ,
     hubbard_model, bose_hubbard_model, tj_model
 using FiniteDifferences
-using OhMyThreads: tmap, tmap!
+using OhMyThreads: tmap, tmap!, tmapreduce, SerialScheduler
 using DocStringExtensions
 
 include("Defaults.jl")  # Include first to allow for docstring interpolation with Defaults values
@@ -93,6 +96,7 @@ include("operators/lattices/squarelattice.jl")
 include("operators/models.jl")
 
 include("environments/ctmrg_environments.jl")
+include("environments/c4v_ctmrg_environments.jl")
 include("environments/vumps_environments.jl")
 include("environments/suweight.jl")
 include("environments/bp_environments.jl")
@@ -110,6 +114,9 @@ include("algorithms/contractions/ctmrg/renormalize_edge.jl")
 include("algorithms/contractions/ctmrg/network_value.jl")
 include("algorithms/contractions/ctmrg/gaugefix.jl")
 include("algorithms/contractions/ctmrg/characteristic_equations.jl")
+include("algorithms/contractions/ctmrg/characteristic_pullbacks/primitives.jl")
+include("algorithms/contractions/ctmrg/characteristic_pullbacks/halfinfinite.jl")
+include("algorithms/contractions/ctmrg/characteristic_pullbacks/c4v.jl")
 
 include("algorithms/contractions/absorb.jl")
 include("algorithms/contractions/absorb_weight.jl")
@@ -187,7 +194,7 @@ include("algorithms/select_algorithm.jl")
 using .Defaults: set_scheduler!
 export set_scheduler!
 export EighAdjoint, IterEigh, SVDAdjoint, IterSVD, OrthAdjoint, QRAdjoint
-export CTMRGEnv, SequentialCTMRG, SimultaneousCTMRG
+export C4vCTMRGEnv, CTMRGEnv, SequentialCTMRG, SimultaneousCTMRG
 export initialize_ctmrg_environment,
     RandomInitialization, ProductStateInitialization, ApplicationInitialization, IdentityInitialization
 export corner, edge, setcorner!, setedge!

@@ -57,13 +57,12 @@ function _validate_mpo_term(inds, term::MPOTerm, lattice::AbstractMatrix{<:Eleme
     return nothing
 end
 
-# TODO: Narrow AbstractVector to MPOTerm once TensorMap's scalar type is restricted to Number.
-add_term!(operator::LocalOperator, inds::Tuple, term::AbstractVector) =
+add_term!(operator::LocalOperator, inds::Tuple, term::MPOTerm) =
     add_term!(operator, collect(inds), term)
-add_term!(operator::LocalOperator, inds::AbstractVector, term::AbstractVector) =
+add_term!(operator::LocalOperator, inds::AbstractVector, term::MPOTerm) =
     add_term!(operator, CartesianIndex{2}[CartesianIndex{2}(ind) for ind in inds], term)
 function add_term!(
-        operator::LocalOperator, inds::Vector{CartesianIndex{2}}, term::AbstractVector
+        operator::LocalOperator, inds::Vector{CartesianIndex{2}}, term::MPOTerm
     )
     isempty(term) && throw(ArgumentError("An MPO term should contain at least one tensor."))
     term = _promote_term_scalars(term)
@@ -107,6 +106,22 @@ function _scale_local_term(term::MPOTerm, α::Number)
     end
 end
 
-# TODO: Implement physical charge shifting for MPOTerm and TensorProductTerm.
-_fuse_charge(::MPOTerm, ::Tuple) =
-    throw(ArgumentError("Physical charge shifting is not implemented for MPO or tensor-product terms."))
+function _fuse_charge(term::MPOTerm, charges::Tuple)
+    return map(_fuse_mpo_charge, term, collect(charges))
+end
+
+"""
+Fuse an auxiliary charge into an MPO factor's physical legs while preserving its virtual bond spaces.
+"""
+function _fuse_mpo_charge(tensor::AbstractTensorMap, charge::Sector)
+    nout, nin = numout(tensor), numin(tensor)
+    # MPSKit expects both virtual legs, including trivial legs at MPO endpoints.
+    # TODO: adapt for PBC MPOTerm
+    nout == 1 && (tensor = insertleftunit(tensor, 1))
+    nin == 1 && (tensor = insertrightunit(tensor, numind(tensor)))
+    # MPSKit dualizes its charge argument; LocalOperator has already done so.
+    tensor = MPSKit.add_physical_charge(tensor, dual(charge))
+    nin == 1 && (tensor = removeunit(tensor, 4))
+    nout == 1 && (tensor = removeunit(tensor, 1))
+    return tensor
+end

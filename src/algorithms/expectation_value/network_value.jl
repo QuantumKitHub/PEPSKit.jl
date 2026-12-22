@@ -2,34 +2,34 @@
 # --------------
 
 """
-    network_value(network::InfiniteSquareNetwork, env::CTMRGEnv)
+    network_value(network::InfiniteSquareNetwork, env::CTMRGEnv; allocator)
 
 Return the value (per unit cell) of a given contractible network contracted using a given
 CTMRG environment.
 """
-function network_value(network::InfiniteSquareNetwork, env::CTMRGEnv)
+function network_value(network::InfiniteSquareNetwork, env::AbstractCTMRGEnv; allocator = scheduler_allocator(network))
     return prod(Iterators.product(axes(network)...)) do (r, c)
-        return _contract_site((r, c), network, env) * _contract_corners((r, c), env) /
-            _contract_vertical_edges((r, c), env) / _contract_horizontal_edges((r, c), env)
+        return _contract_site((r, c), network, env, allocator) * _contract_corners((r, c), env, allocator) /
+            _contract_vertical_edges((r, c), env, allocator) / _contract_horizontal_edges((r, c), env, allocator)
     end
 end
-network_value(state, env::CTMRGEnv) = network_value(InfiniteSquareNetwork(state), env)
+network_value(state, env::AbstractCTMRGEnv; kwargs...) = network_value(InfiniteSquareNetwork(state), env; kwargs...)
 
-function LinearAlgebra.norm(peps::InfinitePEPS, env::CTMRGEnv)
-    return network_value(InfiniteSquareNetwork(peps), env)
+function LinearAlgebra.norm(peps::InfinitePEPS, env::AbstractCTMRGEnv; allocator = scheduler_allocator(peps))
+    return network_value(InfiniteSquareNetwork(peps), env; allocator)
 end
 
 # Local tensor insertions
 # -----------------------
 
 """
-    contract_local_tensor(inds, O::PFTensor, env)
+    contract_local_tensor(inds, O::PFTensor, env, allocator)
 
 Contract a local tensor `O` inserted into a partition function `pf` at position `inds`,
 using the environment `env`.
 """
 function contract_local_tensor(
-        inds::Tuple{Int, Int}, O::PFTensor, env::CTMRGEnv{C, <:CTMRG_PF_EdgeTensor}
+        inds::Tuple{Int, Int}, O::PFTensor, env::AbstractCTMRGEnv{C, <:CTMRG_PF_EdgeTensor}, allocator
     ) where {C}
     r, c = inds
     return _contract_site(
@@ -39,12 +39,12 @@ function contract_local_tensor(
         corner(env, SOUTHWEST, r + 1, c - 1),
         edge(env, NORTH, r - 1, c), edge(env, EAST, r, c + 1),
         edge(env, SOUTH, r + 1, c), edge(env, WEST, r, c - 1),
-        O,
+        O, allocator
     )
 end
 
 """
-    contract_local_tensor(inds, O::PEPOTensor, network, env)
+    contract_local_tensor(inds, O::PEPOTensor, network, env, allocator)
 
 Contract a local tensor `O` inserted into the PEPO of a given `network` at position `inds`,
 using the environment `env`.
@@ -53,7 +53,8 @@ function contract_local_tensor(
         ind::Tuple{Int, Int, Int},
         O::PEPOTensor,
         network::InfiniteSquareNetwork{<:PEPOSandwich},
-        env::CTMRGEnv,
+        env::AbstractCTMRGEnv,
+        allocator,
     )
     r, c, h = ind
     sandwich´ = Base.setindex(network[r, c], O, h + 2)
@@ -65,9 +66,10 @@ function contract_local_tensor(
         edge(env, NORTH, r - 1, c), edge(env, EAST, r, c + 1),
         edge(env, SOUTH, r + 1, c), edge(env, WEST, r, c - 1),
         sandwich´,
+        allocator,
     )
 end
 
-function contract_local_tensor(inds::CartesianIndex, O::AbstractTensorMap, env::CTMRGEnv)
-    return contract_local_tensor(Tuple(inds), O, env)
+function contract_local_tensor(inds::CartesianIndex, O::AbstractTensorMap, env::AbstractCTMRGEnv, allocator)
+    return contract_local_tensor(Tuple(inds), O, env, allocator)
 end

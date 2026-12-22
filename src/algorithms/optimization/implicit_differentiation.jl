@@ -203,11 +203,10 @@ Evaluating the gradient of the cost function for CTMRG:
 =#
 
 _scrambling_env_gauge(::CTMRGAlgorithm) = ScramblingEnvGauge()
-_scrambling_env_gauge(::C4vCTMRG) = ScramblingEnvGaugeC4v()
 
-function _set_fixed_truncation(alg::CTMRGAlgorithm)
+function _set_fixed_truncation(alg::CTMRGAlgorithm, env)
     alg_fixed = @set alg.projector_alg = _set_truncation(alg.projector_alg, FixedSpaceTruncation())
-    return alg_fixed
+    return fix_spaces(alg_fixed, env)
 end
 
 # compute the CTMRG gradient through fixed-point differentiation
@@ -215,110 +214,104 @@ function _rrule(
         gradmode::FixedPointGradient,
         config::RuleConfig,
         ::typeof(MPSKit.leading_boundary),
-        envinit::CTMRGEnv,
+        envinit::AbstractCTMRGEnv,
         state,
-        alg::CTMRGAlgorithm,
+        alg::CTMRGAlgorithm;
+        allocator = scheduler_allocator(state)
     )
     _check_algorithm_combination(alg, gradmode)
 
-    env, = leading_boundary(envinit, state, alg)
+    env, = leading_boundary(envinit, state, alg; allocator)
 
     # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
-    alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
+    alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
     alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed)
-    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge)
-    function gauge_fixed_iteration(A, x)
-        return fix_phases(
-            ctmrg_iteration(InfiniteSquareNetwork(A), x, alg_fixed)[1],
-            signs, corner_phases, edge_phases,
+    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
+    signs, = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
+    # `p` for state, `x` for environment
+    function gauge_fixed_iteration(p, x)
+        # fix global phases relative to the fixed point inside the iteration
+        return fix_global_phases(
+            fix_relative_phases(ctmrg_iteration(InfiniteSquareNetwork(p), x, alg_fixed, allocator)[1], signs, allocator),
+            env
         )
     end
     # prepare its pullback
-    _, env_vjp = rrule_via_ad(config, gauge_fixed_iteration, state, env)
-    # split off state and environment parts
-    ∂f∂A(x)::typeof(state) = env_vjp(x)[2]
-    ∂f∂x(x)::typeof(env) = env_vjp(x)[3]
+    _, pullback = rrule_via_ad(config, gauge_fixed_iteration, state, env)
+    ∂f(y)::Tuple{Any, typeof(state), typeof(env)} = pullback(y)
+
+    # TODO: try partial-argument VJPs after Enzyme support is added.
+    # fₚ = Base.Fix1(gauge_fixed_iteration, state) # fix state `p`
+    # fₓ = Base.Fix2(gauge_fixed_iteration, env)   # fix environment `x`
 
     function leading_boundary_fixed_pullback((Δenv′, Δinfo))
         Δenv = unthunk(Δenv′)
-
-        # evaluate the geometric sum
-        ∂F∂env = fixedpoint_gradient(Δenv, ∂f∂x, ∂f∂A, Δenv, gradmode.solver_alg)
-
-        return NoTangent(), ZeroTangent(), ∂F∂env, NoTangent()
+        # evaluate the fixed-point gradient
+        ∂E∂env = fixedpoint_gradient(Δenv, ∂f, Δenv, gradmode.solver_alg)
+        return NoTangent(), ZeroTangent(), ∂E∂env, NoTangent()
     end
 
     return (env, info), leading_boundary_fixed_pullback
 end
 
 @doc raw"""
-    fixedpoint_gradient(x̆, ∂ₓf, ∂ₚf, y₀, alg)
+    fixedpoint_gradient(x̆, ∂f, y₀, alg)
 
-Evaluates the VJP action  ``x̆ ∂ₚx`` for an intermediate variable ``x \equiv x(p)``
-which satisfies the fixed-point equation ``x = f(x, p)``, given the VJP actions ``∂ₓf``
-and ``∂ₚf`` of the iterating function ``f``.
+Given the iteration function ``f(p, x)``, with ``p`` as parameters and ``x \equiv x(p)`` as the solution of the fixed-point equation ``x = f(p, x)``, evaluates the VJP action ``x̆ ∂ₚx``, where ``x̆`` is a covector.
 
-More specifically, given a cost function ``E(x(p), p)`` defined in terms of a set of
-variational parameters ``p`` and a set of intermediate variables ``x`` that depend on ``p``,
-``x \equiv x(p)``, the gradient of the cost function is given by
+In the context of cost function ``E(p, x(p))`` optimization, let ``x̆ = ∂ₓE``, ``p̆ = ∂ₚE``.
+The gradient of the cost function is given by
 
 ```math
-dE/dp = ∂ₓE ∂ₚx + ∂ₚE.
+dE/dp = x̆ ∂ₚx + p̆.
 ```
 
-Given the fixed-point equation ``x = f(x, p)``, the VJP action of the Jacobian ``∂ₚx``` on
-the adjoint ``x̆ = ∂ₓE`` in the first term of this expression can be evaluated through
-implicit differentiation of the fixed-point condition as
+Implicit differentiation of the fixed-point equation gives
+
 ```math
-x̆ ∂ₚx = x̆ (1 - ∂ₓf)⁻¹ ∂ₚf = ∑ₙ x̆ (∂ₓf)ⁿ ∂ₚf.
+x̆ ∂ₚx = y ∂ₚf, \quad y = x̆ (1 - ∂ₓf)⁻¹ = ∑ₙ x̆ (∂ₓf)ⁿ.
 ```
 
-This can be used to differentiate contraction routines, where ``p`` are the variational
-parameters of a tensor network, ``x̆ = ∂ₓE`` is the partial
-derivative of the cost function with respect to the contraction environment ``x``, and ``f``
-is a single iteration of the contraction algorithm.
+- The second and third components of the pullback `∂f(y)` are the VJP actions ``y ∂ₚf`` and ``y ∂ₓf``, respectively. The first component is ignored.
+- `alg` is the algorithm to solve ``y`` from the equation ``y (1 - ∂ₓf) = x̆``, with initial guess `y₀` (unused by `GeomSum` algorithm).
+- The contribution ``p̆ = ∂ₚE`` in ``dE/dp`` should be added separately.
+
+For tensor-network contraction, ``p`` are the variational parameters, ``x`` is the contraction environment, and ``f`` is one iteration of the contraction algorithm.
 """
 fixedpoint_gradient
 
-# TODO: can we construct an implementation that does not need to evaluate the vjp
-# twice if both ∂f∂A and ∂f∂x are needed?
-function fixedpoint_gradient(∂E∂x, ∂f∂x, ∂f∂A, _, alg::GeomSum)
-    g = ∂E∂x
-    dx = ∂f∂A(g) # n = 0 term: ∂F∂x ∂f∂A
+function fixedpoint_gradient(∂E∂x, ∂f, _, alg::GeomSum)
+    _, dx, g = ∂f(∂E∂x) # i = 0 term: ∂E∂x ∂f∂p
     ϵ = 2 * alg.tol
     for i in 1:(alg.maxiter)
-        g = ∂f∂x(g)
-        Σₙ = ∂f∂A(g)
-        dx += Σₙ
-        ϵnew = norm(Σₙ)  # TODO: normalize this error?
+        _, Σᵢ, g = ∂f(g)
+        dx += Σᵢ
+        ϵnew = norm(Σᵢ)  # TODO: normalize this error?
         Δϵ = ϵ - ϵnew
         alg.verbosity > 1 &&
-            @printf("Gradient iter: %3d   ‖Σₙ‖: %.2e   Δ‖Σₙ‖: %.2e\n", i, ϵnew, Δϵ)
+            @printf("Gradient iter: %3d   ‖Σᵢ‖: %.2e   Δ‖Σᵢ‖: %.2e\n", i, ϵnew, Δϵ)
         ϵ = ϵnew
 
         ϵ < alg.tol && break
         if alg.verbosity > 0 && i == alg.maxiter
-            @warn "gradient fixed-point iteration reached maximal number of iterations at ‖Σₙ‖ = $ϵ"
+            @warn "gradient fixed-point iteration reached maximal number of iterations at ‖Σᵢ‖ = $ϵ"
         end
     end
     return dx
 end
 
-function fixedpoint_gradient(∂E∂x, ∂f∂x, ∂f∂A, y₀, alg::ManualIter)
+function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::ManualIter)
     y = deepcopy(y₀)  # Do not mutate y₀
-    dx = ∂f∂A(y)
+    _, dx, dy = ∂f(y)
     ϵ = 1.0
     for i in 1:(alg.maxiter)
-        y′ = ∂E∂x + ∂f∂x(y)
-
-        dxnew = ∂f∂A(y′)
+        y′ = ∂E∂x + dy
+        _, dxnew, dy = ∂f(y′)
         ϵnew = norm(dxnew - dx)
         Δϵ = ϵ - ϵnew
         alg.verbosity > 1 && @printf(
             "Gradient iter: %3d   ‖Cᵢ₊₁-Cᵢ‖/N: %.2e   Δ‖Cᵢ₊₁-Cᵢ‖/N: %.2e\n", i, ϵnew, Δϵ
         )
-        y = y′
         dx = dxnew
         ϵ = ϵnew
 
@@ -330,35 +323,38 @@ function fixedpoint_gradient(∂E∂x, ∂f∂x, ∂f∂A, y₀, alg::ManualIter
     return dx
 end
 
-function fixedpoint_gradient(∂E∂x, ∂f∂x, ∂f∂A, y₀, alg::KrylovKit.LinearSolver)
+function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::KrylovKit.LinearSolver)
+    ∂f∂p(x) = ∂f(x)[2]
+    ∂f∂x(x) = ∂f(x)[3]
     y, info = reallinsolve(∂f∂x, ∂E∂x, y₀, alg, 1, -1)
     if alg.verbosity > 0 && info.converged != 1
         @warn("gradient fixed-point iteration reached maximal number of iterations:", info)
     end
-
-    return ∂f∂A(y)
+    return ∂f∂p(y)
 end
 
-function fixedpoint_gradient(∂E∂x, ∂f∂x, ∂f∂A, x₀, alg::KrylovKit.KrylovAlgorithm)
-    function f(X)
-        y = ∂f∂x(X[1])
-        return (VI.add!!(y, ∂E∂x, X[2]), X[2])
+function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::KrylovKit.KrylovAlgorithm)
+    ∂f∂p(x) = ∂f(x)[2]
+    ∂f∂x(x) = ∂f(x)[3]
+    function augmented_map(Y)
+        local y, s = Y
+        return (VI.add!!(∂f∂x(y), ∂E∂x, s), s)
     end
-    X₀ = (x₀, one(scalartype(x₀)))
-    _, vecs, info = realeigsolve(f, X₀, 1, :LM, alg)
+    Y₀ = (y₀, one(scalartype(y₀)))
+    _, Ys, info = realeigsolve(augmented_map, Y₀, 1, :LM, alg)
     if alg.verbosity > 0 && info.converged < 1
         @warn("gradient fixed-point iteration reached maximal number of iterations:", info)
     end
-    if norm(vecs[1][2]) < 1.0e-2 * alg.tol
-        @warn "Fixed-point gradient computation using Arnoldi failed:\n\tauxiliary component should be finite but was $(vecs[1][2])\n\tpossibly the Jacobian does not have a unique eigenvalue 1"
+    y, s = first(Ys)
+    if norm(s) < 1.0e-2 * alg.tol
+        @warn "Fixed-point gradient computation using Arnoldi failed:\n\tauxiliary component should be finite but was $(s)\n\tpossibly the Jacobian does not have a unique eigenvalue 1"
         @info "Falling back to linear solver for fixed-point gradient computation."
         backup_ls_alg = GMRES(; tol = alg.tol, maxiter = alg.maxiter, verbosity = alg.verbosity)
-        return fixedpoint_gradient(∂E∂x, ∂f∂x, ∂f∂A, x₀, backup_ls_alg)
+        return fixedpoint_gradient(∂E∂x, ∂f, y₀, backup_ls_alg)
     else
-        y = VI.scale!!(vecs[1][1], inv(vecs[1][2]))
+        y = VI.scale!!(y, inv(s))
     end
-
-    return ∂f∂A(y)
+    return ∂f∂p(y)
 end
 
 #
@@ -430,11 +426,11 @@ end
 @doc raw"""
     implicit_gradient(x̆, ∂ₓF, ∂ₚF, y₀, alg)
 
-Evaluates the VJP action  ``x̆ ∂ₚx`` for an intermediate variable ``x \equiv x(p)``
-which satisfies the characteristic equation ``F(x, p) = 0``, given the VJP actions ``∂ₓF``
+Evaluates the VJP action ``x̆ ∂ₚx`` for an intermediate variable ``x \equiv x(p)``
+which satisfies the characteristic equation ``F(p, x) = 0``, given the VJP actions ``∂ₓF``
 and ``∂ₚF`` of the function ``F`` encoding the characteristic equation.
 
-More specifically, given a cost function ``E(x(p), p)`` defined in terms of a set of
+More specifically, given a cost function ``E(p, x(p))`` defined in terms of a set of
 variational parameters ``p`` and a set of intermediate variables ``x`` that depend on ``p``,
 ``x \equiv x(p)``, the gradient of the cost function is given by
 
@@ -442,7 +438,7 @@ variational parameters ``p`` and a set of intermediate variables ``x`` that depe
 dE/dp = ∂ₓE ∂ₚx + ∂ₚE.
 ```
 
-Given the characteristic equation ``F(x, p) = 0``, the VJP action of the Jacobian ``∂ₚx``` on
+Given the characteristic equation ``F(p, x) = 0``, the VJP action of the Jacobian ``∂ₚx``` on
 the adjoint ``x̆ = ∂ₓE`` in the first term of this expression can be evaluated through
 implicit differentiation of the characteristic equation as
 ```math
@@ -456,35 +452,51 @@ is an algebraic function characterizing the convergence of the algorithm.
 """
 implicit_gradient
 
-function implicit_gradient(∂E∂x, ∂F∂x, ∂F∂A, y₀, alg::KrylovKit.LinearSolver)
+function implicit_gradient(∂E∂x, ∂F∂x, ∂F∂p, y₀, alg::KrylovKit.LinearSolver)
     y, info = reallinsolve(∂F∂x, ∂E∂x, y₀, alg)
     if alg.verbosity > 0 && info.converged != 1
         @warn("Implicit gradient linear solve reached maximal number of iterations:", info)
     end
 
-    return (-1) * ∂F∂A(y)
+    return (-1) * ∂F∂p(y)
+end
+
+"""
+    characteristic_residual_norms(projector_alg, F, x)
+
+The norms of the characteristic equations `F` at their root, with the preconditioner of the
+projector equations undone so that all are of the order of the convergence error.
+"""
+function characteristic_residual_norms(::Union{HalfInfiniteProjector, FullInfiniteProjector}, F, s)
+    F1, F2, F3, F4, F5 = F
+    return norm(F1), norm(F2), norm(map(*, F3, s)), norm(F4), norm(map(*, s, F5))
+end
+function characteristic_residual_norms(::C4vEighProjector, F, C)
+    F1, F2, F3 = F
+    return norm(F1), norm(F2), norm(F3 * real(DiagonalTensorMap(C)))
+end
+function characteristic_residual_norms(::C4vQRProjector, F, C)
+    F1, F2, F3 = F
+    return norm(F1), norm(F2), norm(F3 * C)
 end
 
 ## C4vCTMRG gradient through implicit differentiation
 
-function _rrule(
-        gradmode::ImplicitGradient,
-        config::RuleConfig,
-        ::typeof(MPSKit.leading_boundary),
-        envinit::CTMRGEnv,
-        state,
-        alg::C4vCTMRG,
-    )
-    _check_algorithm_combination(alg, gradmode)
+"""
+    _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
+        -> (; env_fixed, info, C, E, U, UL)
 
-    env, = leading_boundary(envinit, state, alg)
-
+The root of the C4v characteristic equations at the converged environment `env`: the gauge-fixed
+environment `env_fixed`, its corner `C` and edge `E`, and the gauge-fixed projector `U` with its
+null space `UL`.
+"""
+function _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
     # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
-    alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
+    alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
     alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed)
-    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge)
-    env_fixed = fix_phases(env_conv, signs, corner_phases, edge_phases)
+    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
+    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
+    env_fixed = fix_phases(env_conv, signs, corner_phases, edge_phases, allocator)
 
     # NOTE: explicitly keeping corner non-diagonal and (possibly) complex, for use in the backwards pass
     C, E = env_fixed.corners[NORTHWEST, 1, 1], env_fixed.edges[NORTH, 1, 1]
@@ -495,36 +507,39 @@ function _rrule(
     # get the projector nullspace
     UL = left_null(U)
 
-    # instantiate the differentiable variables corresponding to the intermediate projector of the contraction algorithm
-    u = zeros(storagetype(U), space(UL, numind(UL))' ← space(U, numind(U))')
+    return (; env_fixed, info, C, E, U, UL)
+end
 
-    # prepare pullback of C4v CTMRG environment constructor (artefact of reusing asymmetric environment type for C4v symmetric contraction)
-    _, c4v_env_vjp = rrule_via_ad(config, CTMRGEnv, C, E)
-
-    # Two tapes: the linear solve only uses the environment cotangents, so reading the
-    # sandwich through `constant_site` leaves the ket and bra cotangents unforced. The state
-    # pullback runs once, after the solve, and gets its own tape.
-    F_tracked = generate_symmetric_characteristic_equation(
-        C, E, U, UL; projector_alg = alg.projector_alg
+function _rrule(
+        gradmode::ImplicitGradient,
+        config::RuleConfig,
+        ::typeof(MPSKit.leading_boundary),
+        envinit::C4vCTMRGEnv,
+        state,
+        alg::C4vCTMRG;
+        allocator = scheduler_allocator(state)
     )
-    F_untracked = generate_symmetric_characteristic_equation(
-        C, E, U, UL; projector_alg = alg.projector_alg, getsite = constant_site
+    _check_algorithm_combination(alg, gradmode)
+
+    env, = leading_boundary(envinit, state, alg; allocator)
+
+    (; env_fixed, info, C, E, U, UL) = _c4v_characteristic_root(state, env, alg, allocator)
+
+    # hand-written pullbacks of the characteristic equations at their root
+    F, vjp_env, vjp_state = c4v_characteristic_pullbacks(
+        InfiniteSquareNetwork(state), C, E, U, UL, allocator; projector_alg = alg.projector_alg
     )
-    network = InfiniteSquareNetwork(state)
 
-    F_environment(C′, E′, u′) = F_untracked(network, C′, E′, u′)
-    F_full(A, C′, E′, u′) = F_tracked(InfiniteSquareNetwork(A), C′, E′, u′)
-
-    _, F_vjp_environment = rrule_via_ad(config, F_environment, C, E, u)
-    _, F_vjp_full = rrule_via_ad(config, F_full, state, C, E, u)
-    vjp_env(x) = F_vjp_environment(x)[2:end] # environment and isometry pullback
-    vjp_state(x) = F_vjp_full(x)[2] # state pullback
+    # check if characteristic equations are actually satisfied
+    F_nrms = characteristic_residual_norms(alg.projector_alg, F, C)
+    any(F_nrms .> 1.0e2 * alg.tol) &&
+        @warn "Characteristic equations not satisfied, still using the gradient: $F_nrms"
 
     function leading_boundary_implicit_pullback((_Δenv, _Δinfo))
         Δenv, Δinfo = unthunk(_Δenv), unthunk(_Δinfo)
 
-        # accumulate adjoints from all corners & edges through _c4v_env constructor
-        _, ΔC, ΔE = c4v_env_vjp(Δenv)
+        # accumulate adjoints from all corners & edges through the C4vCTMRGEnv constructor
+        ΔC, ΔE = _c4v_env_pullback(Δenv, C, E)
 
         # apply Hermitian projectors to edge and corner cotangents
         ΔE = _project_hermitian(ΔE)
@@ -574,7 +589,7 @@ function remove_inverse_roots(
             E[co...], sqS[co′...], sqS[co...]
         )
     end
-    return C′ ./ norm.(C′), E′ ./ norm.(E′)
+    return normalize.(C′), normalize.(E′)
 end
 
 # absorbing inverse roots of singular values into modified corners and edges to obtain
@@ -596,7 +611,58 @@ function absorb_inverse_roots(
         co′ = _edge_sinv_indices(co, nrows, ncols)
         return absorb_left_right(E[co...], isqS[co′...], isqS[co...])
     end
-    return C′ ./ norm.(C′), E′ ./ norm.(E′)
+    return normalize.(C′), normalize.(E′)
+end
+
+"""
+    absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator) -> (ΔC, ΔE, ΔS)
+
+Pullback of `absorb_inverse_roots` at `(C, E, S)`: maps the cotangents `(ΔC′, ΔE′)` of the
+normalized corners and edges to those of `(C, E, S)`. Entries the cost function did not touch
+count as zero.
+"""
+function absorb_inverse_roots_pullback(ΔC′, ΔE′, C, E, S, allocator)
+    is = map(inv, S)
+    isqS = map(squareroot, is)
+    ΔisqS = map(zerovector, isqS)
+    nrows, ncols = size(C)[2:3]
+    # adjoint of y = x / norm(x), as the `normalize` rrule of
+    # https://github.com/QuantumKitHub/TensorKit.jl/pull/637
+    normalize_pullback(Δy, x) = (n = norm(x); y = x / n; (Δy - y * real(dot(y, Δy))) / n)
+
+    ΔC = map(eachcoordinate(C)) do co
+        Δy = _entry_tangent(ΔC′, co...)
+        isnothing(Δy) && return zerovector(C[co...])
+        # C′ = normalize(L * C * R)
+        co′ = _prev_coordinate(co, nrows, ncols)
+        L = isqS[co′...]
+        R = isqS[co...]
+        Cc = C[co...]
+        Δx = normalize_pullback(Δy, L * Cc * R)
+        add!(ΔisqS[co′...], Δx * (Cc * R)')
+        add!(ΔisqS[co...], (L * Cc)' * Δx)
+        return L' * Δx * R'
+    end
+    ΔE = map(eachcoordinate(E)) do co
+        Δy = _entry_tangent(ΔE′, co...)
+        isnothing(Δy) && return zerovector(E[co...])
+        # E′ = normalize(absorb_right(absorb_left(E, L), R)),
+        # absorb_right(M, R) = M * twistdual(R, 1)
+        co′ = _edge_sinv_indices(co, nrows, ncols)
+        L = isqS[co′...]
+        R = isqS[co...]
+        M = absorb_left(E[co...], L)
+        Δx = normalize_pullback(Δy, absorb_right(M, R))
+        add!(ΔisqS[co...], twistdual(M' * Δx, 1))
+        ΔEc, ΔL = _absorb_left_pullback(Δx * twistdual(R, 1)', E[co...], L, allocator)
+        add!(ΔisqS[co′...], ΔL)
+        return ΔEc
+    end
+    # isqS = squareroot(is), is = inv(S)
+    ΔS = map(is, isqS, ΔisqS) do i, q, Δq
+        return _inv_pullback(_squareroot_pullback(Δq, q, i), i)
+    end
+    return ΔC, ΔE, ΔS
 end
 
 # unit cell indices for absorbing square roots of S or S⁻¹ into corners and edges
@@ -614,24 +680,21 @@ function _edge_sinv_indices(coordinate, nrows, ncols)
     return (dir, r, c)
 end
 
-# characteristic equation for asymmetric simultaneous CTMRG with generic unit cells and sparse SVD,
-# i.e. where computation of the pullback requires solving a Sylvester equation for dU and dV
-function PEPSKit._rrule(
-        gradmode::ImplicitGradient,
-        config::RuleConfig,
-        ::typeof(MPSKit.leading_boundary),
-        envinit::CTMRGEnv,
-        state,
-        alg::SimultaneousCTMRG{<:HalfInfiniteProjector},
-    )
-    env, = leading_boundary(envinit, state, alg)
+"""
+    _halfinfinite_characteristic_root(state, env, alg::SimultaneousCTMRG, allocator)
+        -> (; info, C̃, Ẽ, s, U, V, is)
 
+The root of the half-infinite characteristic equations at the converged environment `env`: the
+corners `C̃` and edges `Ẽ` with the inverse roots of the singular values removed, the singular
+values `s` and their inverses `is`, and the gauge-fixed isometries `U` and `V`.
+"""
+function _halfinfinite_characteristic_root(state, env, alg::SimultaneousCTMRG, allocator)
     # gauge-fix SVD isometries
-    alg_fixed = _set_fixed_truncation(alg) # fix spaces during differentiation
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed)
-    signs, = compute_gauge_fix_gauge(env_conv, env, ScramblingEnvGauge())
+    alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
+    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
+    signs, = compute_gauge_fix_gauge(env_conv, env, ScramblingEnvGauge(), allocator)
     S = normalize.(info.S)
-    U, V = fix_relative_phases(info.U, info.V, signs)
+    U, V = fix_relative_phases(info.U, info.V, signs, allocator)
 
     # pretend the singular values matrices are just arbitrary complex tensors
     s = map(S) do s
@@ -643,40 +706,41 @@ function PEPSKit._rrule(
     C̃, Ẽ = remove_inverse_roots(env.corners, env.edges, S)
     # which is fine as long as we pretend we did the absorption as the last step in the
     # forward pass, and then explicitly backpropagate through that in the pullback here
-    _, absorb_inverse_roots_vjp = rrule_via_ad(config, absorb_inverse_roots, C̃, Ẽ, s)
+    is = sdiag_pow.(s, -1) # also treat them as general complex tensors
+
+    return (; info, C̃, Ẽ, s, U, V, is)
+end
+
+# characteristic equation for asymmetric simultaneous CTMRG with generic unit cells and sparse SVD,
+# i.e. where computation of the pullback requires solving a Sylvester equation for dU and dV
+function PEPSKit._rrule(
+        gradmode::ImplicitGradient,
+        config::RuleConfig,
+        ::typeof(MPSKit.leading_boundary),
+        envinit::AbstractCTMRGEnv,
+        state,
+        alg::SimultaneousCTMRG{<:HalfInfiniteProjector};
+        allocator = scheduler_allocator(state)
+    )
+    env, = leading_boundary(envinit, state, alg; allocator)
+
+    (; info, C̃, Ẽ, s, U, V, is) = _halfinfinite_characteristic_root(state, env, alg, allocator)
 
     # variables of the characteristic equations, living in the full projector spaces and
     # constrained to the orthogonal complements of the isometries inside the characteristic
     # equations
     u = zerovector.(U)
     v = zerovector.(V)
-    is = sdiag_pow.(s, -1) # also treat them as general complex tensors
 
-    # Two tapes: the linear solve only uses the environment cotangents, so reading the
-    # sandwiches through `constant_site` leaves the ket and bra cotangents unforced. The
-    # state pullback runs once, after the solve, and gets its own tape.
-    F_tracked = generate_halfinfinite_characteristic_equation(is, U, V)
-    F_untracked = generate_halfinfinite_characteristic_equation(
-        is, U, V; getsite = constant_site
+    # hand-written pullbacks of the characteristic equations at their root
+    F, vjp_env, vjp_state = halfinfinite_characteristic_pullbacks(
+        InfiniteSquareNetwork(state), C̃, Ẽ, s, U, V, is, allocator
     )
-    network = InfiniteSquareNetwork(state)
-
-    F_environment(C′, E′, u′, s′, v′) = F_untracked(network, C′, E′, u′, s′, v′)
-    function F_full(A, C′, E′, u′, s′, v′)
-        return F_tracked(InfiniteSquareNetwork(A), C′, E′, u′, s′, v′)
-    end
 
     # check if characteristic equations are actually satisfied
-    FS = F_environment(C̃, Ẽ, u, s, v)
-    F_nrms = norm.(FS)
+    F_nrms = characteristic_residual_norms(alg.projector_alg, F, s)
     any(F_nrms .> 1.0e2 * alg.tol) &&
         @warn "Characteristic equations not satisfied, still using the gradient: $F_nrms"
-
-    # get the partial gradients of the characteristic equations
-    _, F_vjp_environment = rrule_via_ad(config, F_environment, C̃, Ẽ, u, s, v)
-    _, F_vjp_full = rrule_via_ad(config, F_full, state, C̃, Ẽ, u, s, v)
-    vjp_env(x) = F_vjp_environment(x)[2:end] # environment and SVD pullback
-    vjp_state(x) = F_vjp_full(x)[2] # state pullback
 
     function leading_boundary_characteristic_pullback((_Δenv, _Δinfo))
         # unpack incoming cotangents
@@ -684,7 +748,7 @@ function PEPSKit._rrule(
 
         # apply pullback of the dummy inverse root absorption to get adjoints of modified
         # corners and edges and singular values
-        _, ΔC̃, ΔẼ, Δs = absorb_inverse_roots_vjp((Δenv.corners, Δenv.edges))
+        ΔC̃, ΔẼ, Δs = absorb_inverse_roots_pullback(Δenv.corners, Δenv.edges, C̃, Ẽ, s, allocator)
 
         # U and V should have zero cotangents
         Δu = zerovector.(u)

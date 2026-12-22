@@ -10,8 +10,8 @@ $(SIGNATURES)
 Wrap an assembled product in `@autoopt @tensor`, with `lhs` on the left if given and as a
 scalar otherwise.
 """
-function _tensor_expr(prod, lhs = nothing)
-    return isnothing(lhs) ? :(@autoopt @tensor $prod) : :(@autoopt @tensor $lhs := $prod)
+function _tensor_expr(prod, allocator, lhs = nothing)
+    return isnothing(lhs) ? :(@autoopt @tensor allocator = allocator $prod) : :(@autoopt @tensor allocator = allocator $lhs := $prod)
 end
 
 
@@ -39,7 +39,7 @@ boundary_contraction_expr(env::Type, rowrange, colrange) = throw(
 )
 
 function boundary_contraction_expr(
-        ::Type{<:CTMRGEnv{C, T}}, rowrange, colrange
+        ::Type{<:AbstractCTMRGEnv{C, T}}, rowrange, colrange
     ) where {C, T}
     # the edges carry one virtual leg per layer of the sandwich, on top of the two environment
     # indices threading the ring, so the height follows from the edge tensor type

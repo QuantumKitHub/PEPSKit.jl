@@ -1,7 +1,7 @@
 using Test
 using Random
 using PEPSKit, Adapt
-using PEPSKit: ctmrg_iteration, compute_gauge_fix_gauge, ScramblingEnvGauge
+using PEPSKit: ctmrg_iteration, compute_gauge_fix_gauge, ScramblingEnvGauge, default_allocator, SerialScheduler, fix_spaces
 using TensorKit
 
 # settings
@@ -12,6 +12,8 @@ ctm_algs = [
     SimultaneousCTMRG(; projector_alg = :HalfInfiniteProjector),
     SimultaneousCTMRG(; projector_alg = :FullInfiniteProjector),
 ]
+# minimal subset which still covers both CTMRG and both projector algs
+ctm_algs_minimal = ctm_algs[[1, 4]]
 
 function test_unitcell(
         AT, ctm_alg, unitcell,
@@ -20,9 +22,11 @@ function test_unitcell(
     peps = adapt(AT, InfinitePEPS(randn, stype, Pspaces, Nspaces, Espaces))
     env = CTMRGEnv(randn, stype, peps, chis_north, chis_east, chis_south, chis_west)
 
+    allocator = default_allocator(peps, SerialScheduler())
     # apply one CTMRG iteration with fixeds
-    env′, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env, ctm_alg)
-    env″, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env′, ctm_alg) # another iteration to fix spaces
+    alg = fix_spaces(ctm_alg, env)
+    env′, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env, alg, allocator)
+    env″, info = ctmrg_iteration(InfiniteSquareNetwork(peps), env′, alg, allocator) # another iteration to fix spaces
 
     # compute random expecation value to test matching bonds
     random_op = LocalOperator(
@@ -40,16 +44,17 @@ function test_unitcell(
     @test expectation_value(peps, random_op, env′) isa Number
 
     # test if gauge fixing routines run through
-    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env″, env′, ScramblingEnvGauge())
+    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env″, env′, ScramblingEnvGauge(), allocator)
     @test signs isa Array
     @test corner_phases isa Array
     @test edge_phases isa Array
     return nothing
 end
 
-function ctmrg_unitcell_random_cartesian_spaces(AT)
+function ctmrg_unitcell_random_cartesian_spaces(AT; minimal::Bool = false)
     Random.seed!(91283219347)
-    return @testset "Random Cartesian spaces with $ctm_alg ($AT)" for ctm_alg in ctm_algs
+    return @testset "Random Cartesian spaces with $ctm_alg ($AT)" for ctm_alg in
+        (minimal ? ctm_algs_minimal : ctm_algs)
         unitcell = (3, 3)
 
         Pspaces = ComplexSpace.(rand(2:3, unitcell...))
@@ -67,9 +72,10 @@ function ctmrg_unitcell_random_cartesian_spaces(AT)
     end
 end
 
-function ctmrg_unitcell_specific_u1_spaces(AT)
+function ctmrg_unitcell_specific_u1_spaces(AT; minimal::Bool = false)
     Random.seed!(91283219347)
-    return @testset "Specific U1 spaces with $ctm_alg ($AT)" for ctm_alg in ctm_algs
+    return @testset "Specific U1 spaces with $ctm_alg ($AT)" for ctm_alg in
+        (minimal ? ctm_algs_minimal : ctm_algs)
         unitcell = (2, 2)
 
         PA = U1Space(-1 => 1, 0 => 1)

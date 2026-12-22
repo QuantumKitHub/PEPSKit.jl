@@ -90,6 +90,13 @@ module CTMRGContractions
 end
 using .CTMRGContractions
 
+module CTMRGC4vContractions
+    include("ctmrg/c4v_contractions.jl")
+    export c4v_ctmrg_contractions_cartesian_spaces, c4v_ctmrg_contractions_u1_spaces
+    export c4v_ctmrg_contractions_fermionic_spaces
+end
+using .CTMRGC4vContractions
+
 module CTMRGCorrelationLength
     include("ctmrg/correlation_length.jl")
     export ctmrg_correlation_length
@@ -126,6 +133,12 @@ module CTMRGC4vSignBranches
     export ctmrg_c4v_sign_branches
 end
 using .CTMRGC4vSignBranches
+
+module CTMRGC4vKrylovRestart
+    include("ctmrg/c4v_krylov_restart.jl")
+    export ctmrg_c4v_krylov_restart
+end
+using .CTMRGC4vKrylovRestart
 
 module CTMRGGaugeFix
     include("ctmrg/gaugefix.jl")
@@ -202,6 +215,12 @@ module GradientsCTMRG
     export gradients_asymmetric, gradients_asymmetric_276
 end
 using .GradientsCTMRG
+
+module GradientsCharacteristicPullbacks
+    include("gradients/characteristic_pullbacks.jl")
+    export characteristic_pullbacks
+end
+using .GradientsCharacteristicPullbacks
 
 # Optimization
 # ------------
