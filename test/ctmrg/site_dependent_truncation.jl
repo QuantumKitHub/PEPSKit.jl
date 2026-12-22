@@ -43,6 +43,22 @@ peps_rect = InfinitePEPS(randn, ComplexF64, fill(ℂ^2, 2, 3), [ℂ^2 ℂ^3 ℂ^
     @test map(t -> t.space, projector_alg.trunc.truncs) == edgespaces(env0)
 end
 
+@testset "Rotating mixed environment truncations" begin
+    strategies = PEPSKit.TruncationStrategy[truncrank(1), truncspace(ℂ^2), truncrank(3), truncspace(ℂ^4)]
+    trunc = SiteDependentTruncation(reshape(strategies, 4, 1, 1))
+    for (rot, shift) in ((rotl90, -1), (rotr90, 1), (rot180, 2))
+        @test vec((@inferred rot(trunc)).truncs) == circshift(strategies, shift)
+    end
+end
+
+@testset "Half turn with mixed PEPS bond truncations" begin
+    space_trunc = truncspace(U1Space(0 => 1, 1 => 2); by = identity, rev = false)
+    strategies = PEPSKit.TruncationStrategy[truncrank(2), space_trunc, space_trunc, truncerror(; atol = 1.0e-6)]
+    trunc = SiteDependentTruncation(reshape(strategies, 2, 1, 2))
+    @test rot180(trunc).truncs == rotl90(rotl90(trunc)).truncs
+    @test rot180(rot180(trunc)).truncs == trunc.truncs
+end
+
 @testset "Unsupported truncations" begin
     env = CTMRGEnv(peps_rect, ℂ^8)
     # incompatible truncation array size

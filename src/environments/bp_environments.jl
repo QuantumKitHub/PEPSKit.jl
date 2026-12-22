@@ -178,45 +178,14 @@ function CTMRGEnv(bp_env::BPEnv)
     return CTMRGEnv(corners, edges)
 end
 
-# rotation (the behavior is the same as CTMRGEnv edges)
-
-function Base.rotl90(env::BPEnv{T}) where {T}
-    messages′ = Array{T, 3}(undef, 4, size(env.messages, 3), size(env.messages, 2))
-    for dir in 1:4
-        dir2 = _prev(dir, 4)
-        messages′[dir2, :, :] = rotl90(env.messages[dir, :, :])
+"""Rotate BP messages and swap the bra and ket axes in the output directions that change orientation."""
+function _rotate_messages(env::BPEnv, shift::Int, swap_dirs)
+    messages = _rotate_square_directions(env.messages, shift)
+    for c in axes(messages, 3), r in axes(messages, 2), d in swap_dirs
+        messages[d, r, c] = permute(messages[d, r, c], ((2,), (1,)))
     end
-    env2 = BPEnv(copy(messages′))
-    for idx in eachcoordinate(env2, (EAST, WEST))
-        cidx = CartesianIndex(idx)
-        env2.messages[cidx] = permute(env2.messages[cidx], ((2,), (1,)))
-    end
-    return env2
+    return BPEnv(messages)
 end
-
-function Base.rotr90(env::BPEnv{T}) where {T}
-    messages′ = Array{T, 3}(undef, 4, size(env.messages, 3), size(env.messages, 2))
-    for dir in 1:4
-        dir2 = _next(dir, 4)
-        messages′[dir2, :, :] = rotr90(env.messages[dir, :, :])
-    end
-    env2 = BPEnv(copy(messages′))
-    for idx in eachcoordinate(env2, (NORTH, SOUTH))
-        cidx = CartesianIndex(idx)
-        env2.messages[cidx] = permute(env2.messages[cidx], ((2,), (1,)))
-    end
-    return env2
-end
-
-function Base.rot180(env::BPEnv{T}) where {T}
-    messages′ = Array{T, 3}(undef, 4, size(env.messages, 2), size(env.messages, 3))
-    for dir in 1:4
-        dir2 = _next(_next(dir, 4), 4)
-        messages′[dir2, :, :] = rot180(env.messages[dir, :, :])
-    end
-    env2 = BPEnv(copy(messages′))
-    for cidx in CartesianIndices(env2.messages)
-        env2.messages[cidx] = permute(env2.messages[cidx], ((2,), (1,)))
-    end
-    return env2
-end
+Base.rotl90(env::BPEnv) = _rotate_messages(env, -1, (EAST, WEST))
+Base.rotr90(env::BPEnv) = _rotate_messages(env, 1, (NORTH, SOUTH))
+Base.rot180(env::BPEnv) = _rotate_messages(env, 2, 1:4)

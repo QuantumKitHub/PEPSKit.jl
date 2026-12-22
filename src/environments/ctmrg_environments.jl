@@ -1,7 +1,6 @@
 const CTMRGEdgeTensor{T, S, N} = AbstractTensorMap{T, S, N, 1}
 const CTMRGCornerTensor{T, S} = AbstractTensorMap{T, S, 1, 1}
 
-
 abstract type AbstractCTMRGEnv{C, T} end
 
 """
@@ -241,32 +240,45 @@ CTMRGEnv(env::CTMRGEnv) = CTMRGEnv(env.corners, env.edges)
 
 @non_differentiable CTMRGEnv(state::Union{InfinitePartitionFunction, InfinitePEPS}, args...)
 
+"""Reconstruct the same kind of environment, inferring the new tensor types."""
+function _rebuild_env(::E, corners, edges) where {E <: AbstractCTMRGEnv}
+    # Keep Zygote from tracing the type lookup so rotation pullbacks stay inferred.
+    ctor = ignore_derivatives(() -> constructorof(E))
+    return ctor(corners, edges)
+end
+
 function TensorKit.storagetype(::Type{<:AbstractCTMRGEnv{C, E}}) where {C, E}
     T = promote_type(scalartype(C), scalartype(E))
     return TensorKit.promote_storagetype(T, C, E)
 end
 
-# Custom adjoint for CTMRGEnv constructor, needed for fixed-point differentiation
+
+"""Apply `f` to each stored corner and edge tensor."""
+function _map_env(f::F, env::AbstractCTMRGEnv) where {F}
+    return _rebuild_env(env, map(f, env.corners), map(f, env.edges))
+end
+
+# Custom adjoint for the environment constructor, needed for fixed-point differentiation
 function ChainRulesCore.rrule(
-        ::Type{CTMRGEnv}, corners::Array{C, 3}, edges::Array{T, 3}
-    ) where {C, T}
+        ::Type{E}, corners::Array{C, 3}, edges::Array{T, 3}
+    ) where {E <: AbstractCTMRGEnv, C, T}
     ctmrgenv_pullback(ē) = NoTangent(), ē.corners, ē.edges
-    return CTMRGEnv(corners, edges), ctmrgenv_pullback
+    return E(corners, edges), ctmrgenv_pullback
 end
 
 # Custom adjoint for CTMRGEnv getproperty, to avoid creating named tuples in backward pass
-function ChainRulesCore.rrule(::typeof(getproperty), e::CTMRGEnv, name::Symbol)
+function ChainRulesCore.rrule(::typeof(getproperty), e::AbstractCTMRGEnv, name::Symbol)
     result = getproperty(e, name)
     if name === :corners
         function corner_pullback(Δcorners_)
             Δcorners = unthunk(Δcorners_)
-            return NoTangent(), CTMRGEnv(Δcorners, zerovector.(e.edges)), NoTangent()
+            return NoTangent(), _rebuild_env(e, Δcorners, zerovector.(e.edges)), NoTangent()
         end
         return result, corner_pullback
     elseif name === :edges
         function edge_pullback(Δedges_)
             Δedges = unthunk(Δedges_)
-            return NoTangent(), CTMRGEnv(zerovector.(e.corners), Δedges), NoTangent()
+            return NoTangent(), _rebuild_env(e, zerovector.(e.corners), Δedges), NoTangent()
         end
         return result, edge_pullback
     else # this should never happen because already errored in forwards pass
@@ -278,52 +290,50 @@ Base.size(env::AbstractCTMRGEnv, args...) = size(env.corners, args...)
 Base.axes(x::AbstractCTMRGEnv, args...) = axes(x.corners, args...)
 
 """
-    corner(env::CTMRGEnv, dir, i, j)
+    corner(env::AbstractCTMRGEnv, dir, i, j)
 
-Return the corner tensor of `env` at direction `dir` and unit-cell coordinates
-`(i, j)`. The coordinates are wrapped periodically (`mod1`); the direction is
-passed through unchanged. Mixed `Int`/`CartesianIndex` arguments are supported via
-`Base.to_indices`, e.g. `corner(env, NORTHWEST, CartesianIndex(r, c))`.
+Return the corner tensor at direction `dir` and unit-cell coordinates `(i, j)` with periodic wrapping.
+All directions refer to the same corner for a `C4vCTMRGEnv`.
+Mixed indices are supported, e.g. `corner(env, NORTHWEST, CartesianIndex(r, c))`.
 """
 Base.@propagate_inbounds corner(env::AbstractCTMRGEnv, I...) =
     periodic_getindex(env, env.corners, I)
 
 """
-    edge(env::CTMRGEnv, dir, i, j)
+    edge(env::AbstractCTMRGEnv, dir, i, j)
 
-Return the edge tensor of `env` at direction `dir` and unit-cell coordinates
-`(i, j)`. The coordinates are wrapped periodically (`mod1`); the direction is
-passed through unchanged. Mixed `Int`/`CartesianIndex` arguments are supported via
-`Base.to_indices`.
+Return the edge tensor at direction `dir` and unit-cell coordinates `(i, j)` with periodic wrapping.
+Mixed `Int` and `CartesianIndex` arguments are supported via `Base.to_indices`.
 """
 Base.@propagate_inbounds edge(env::AbstractCTMRGEnv, I...) =
     periodic_getindex(env, env.edges, I)
 
 """
-    setcorner!(env::CTMRGEnv, value, dir, i, j) -> value
+    setcorner!(env::AbstractCTMRGEnv, value, dir, i, j) -> value
 
-Store `value` as the corner tensor of `env` at direction `dir` and unit-cell
-coordinates `(i, j)`, with periodic wrapping on `(i, j)`. Returns `value`.
+Store and return `value` as the corner at direction `dir` and unit-cell coordinates `(i, j)` with periodic wrapping.
+For a `C4vCTMRGEnv`, this updates the shared corner for all directions.
 """
 Base.@propagate_inbounds setcorner!(env::AbstractCTMRGEnv, v, I...) =
     periodic_setindex!(env, env.corners, v, I)
 
 """
-    setedge!(env::CTMRGEnv, value, dir, i, j) -> value
+    setedge!(env::AbstractCTMRGEnv, value, dir, i, j) -> value
 
-Store `value` as the edge tensor of `env` at direction `dir` and unit-cell
-coordinates `(i, j)`, with periodic wrapping on `(i, j)`. Returns `value`.
+Store and return `value` as the edge at direction `dir` and unit-cell coordinates `(i, j)` with periodic wrapping.
 """
 Base.@propagate_inbounds setedge!(env::AbstractCTMRGEnv, v, I...) =
     periodic_setindex!(env, env.edges, v, I)
+
 function eachcoordinate(x::AbstractCTMRGEnv)
     return collect(Iterators.product(axes(x, 2), axes(x, 3)))
 end
 function eachcoordinate(x::AbstractCTMRGEnv, dirs)
     return collect(Iterators.product(dirs, axes(x, 2), axes(x, 3)))
 end
-Base.real(env::CTMRGEnv) = CTMRGEnv(real.(env.corners), real.(env.edges))
-Base.complex(env::CTMRGEnv) = CTMRGEnv(complex.(env.corners), complex.(env.edges))
+
+Base.real(env::AbstractCTMRGEnv) = _map_env(real, env)
+Base.complex(env::AbstractCTMRGEnv) = _map_env(complex, env)
 
 cornertype(env::AbstractCTMRGEnv) = cornertype(typeof(env))
 cornertype(::Type{<:AbstractCTMRGEnv{C, E}}) where {C, E} = C
@@ -332,83 +342,50 @@ edgetype(::Type{<:AbstractCTMRGEnv{C, E}}) where {C, E} = E
 
 TensorKit.spacetype(::Type{E}) where {E <: AbstractCTMRGEnv} = spacetype(cornertype(E))
 
-# In-place update of environment
-function update!(env::CTMRGEnv{C, T}, env´::CTMRGEnv{C, T}) where {C, T}
-    env.corners .= env´.corners
-    env.edges .= env´.edges
+function update!(env::AbstractCTMRGEnv{C, T}, src::AbstractCTMRGEnv{C′, T}) where {C, C′, T}
+    axes(env) == axes(src) || throw(DimensionMismatch("Incompatible environment dimensions"))
+    if C === C′
+        env.corners .= src.corners
+    else
+        # Implicit gradients can produce dense corners for a diagonal environment.
+        env.corners .= _convert_cornertype.(C, src.corners)
+    end
+    env.edges .= src.edges
     return env
 end
-# patch for the case where the corners are of a different type, which happens when running
-# variational optimization using an implicit gradient
-function update!(env::CTMRGEnv{C, T}, env´::CTMRGEnv{C´, T}) where {C, C´, T}
-    env.corners .= _convert_cornertype.(C, env´.corners)
-    env.edges .= env´.edges
-    return env
-end
+
+"""Convert a dense corner to the diagonal representation of the destination environment."""
 function _convert_cornertype(::Type{C}, c) where {C <: DiagonalTensorMap}
     d = DiagonalTensorMap(c)
     return scalartype(C) <: Real ? real(d) : d
 end
 
-# Rotate corners & edges counter-clockwise
-function Base.rotl90(env::CTMRGEnv{C, T}) where {C, T}
-    # Initialize rotated corners & edges with rotated sizes
-    corners′ = Zygote.Buffer(
-        Array{C, 3}(undef, 4, size(env.corners, 3), size(env.corners, 2))
-    )
-    edges′ = Zygote.Buffer(Array{T, 3}(undef, 4, size(env.edges, 3), size(env.edges, 2)))
-    for dir in 1:4
-        dir2 = _prev(dir, 4)
-        corners′[dir2, :, :] = rotl90(env.corners[dir, :, :])
-        edges′[dir2, :, :] = rotl90(env.edges[dir, :, :])
-    end
-    return CTMRGEnv(copy(corners′), copy(edges′))
+"""Rotate the corner and edge arrays of an environment together."""
+function _rotate_env(env::AbstractCTMRGEnv, shift::Int)
+    corners = _rotate_square_directions(env.corners, shift)
+    edges = _rotate_square_directions(env.edges, shift)
+    return _rebuild_env(env, corners, edges)
 end
-
-# Rotate corners & edges clockwise
-function Base.rotr90(env::CTMRGEnv{C, T}) where {C, T}
-    # Initialize rotated corners & edges with rotated sizes
-    corners′ = Zygote.Buffer(
-        Array{C, 3}(undef, 4, size(env.corners, 3), size(env.corners, 2))
-    )
-    edges′ = Zygote.Buffer(Array{T, 3}(undef, 4, size(env.edges, 3), size(env.edges, 2)))
-    for dir in 1:4
-        dir2 = _next(dir, 4)
-        corners′[dir2, :, :] = rotr90(env.corners[dir, :, :])
-        edges′[dir2, :, :] = rotr90(env.edges[dir, :, :])
-    end
-    return CTMRGEnv(copy(corners′), copy(edges′))
-end
-
-# Rotate corners & edges by 180 degrees
-function Base.rot180(env::CTMRGEnv{C, T}) where {C, T}
-    # Initialize rotated corners & edges with rotated sizes
-    corners′ = Zygote.Buffer(
-        Array{C, 3}(undef, 4, size(env.corners, 2), size(env.corners, 3))
-    )
-    edges′ = Zygote.Buffer(Array{T, 3}(undef, 4, size(env.edges, 2), size(env.edges, 3)))
-    for dir in 1:4
-        dir2 = _next(_next(dir, 4), 4)
-        corners′[dir2, :, :] = rot180(env.corners[dir, :, :])
-        edges′[dir2, :, :] = rot180(env.edges[dir, :, :])
-    end
-    return CTMRGEnv(copy(corners′), copy(edges′))
-end
+Base.rotl90(env::AbstractCTMRGEnv) = _rotate_env(env, -1)
+Base.rotr90(env::AbstractCTMRGEnv) = _rotate_env(env, 1)
+Base.rot180(env::AbstractCTMRGEnv) = _rotate_env(env, 2)
 
 # Functions used for FP differentiation and by KrylovKit.linsolve
-function Base.:+(e₁::CTMRGEnv, e₂::CTMRGEnv)
-    return CTMRGEnv(e₁.corners + e₂.corners, e₁.edges + e₂.edges)
+function Base.:+(e₁::AbstractCTMRGEnv, e₂::AbstractCTMRGEnv)
+    return _rebuild_env(e₁, e₁.corners + e₂.corners, e₁.edges + e₂.edges)
 end
 
-function Base.:-(e₁::CTMRGEnv, e₂::CTMRGEnv)
-    return CTMRGEnv(e₁.corners - e₂.corners, e₁.edges - e₂.edges)
+function Base.:-(e₁::AbstractCTMRGEnv, e₂::AbstractCTMRGEnv)
+    return _rebuild_env(e₁, e₁.corners - e₂.corners, e₁.edges - e₂.edges)
 end
 
-Base.:*(α::Number, e::CTMRGEnv) = CTMRGEnv(α * e.corners, α * e.edges)
-Base.similar(e::CTMRGEnv) = CTMRGEnv(similar(e.corners), similar(e.edges))
+Base.:*(α::Number, e::AbstractCTMRGEnv) = _rebuild_env(e, α * e.corners, α * e.edges)
+# The outer constructor validates edge tensors, which are still uninitialized here.
+Base.similar(e::AbstractCTMRGEnv) = typeof(e)(similar(e.corners), similar(e.edges))
 
 # (approximate) equality
-function Base.isapprox(env1::CTMRGEnv, env2::CTMRGEnv; kwargs...)
+function Base.isapprox(env1::AbstractCTMRGEnv, env2::AbstractCTMRGEnv; kwargs...)
+    axes(env1.corners) == axes(env2.corners) && axes(env1.edges) == axes(env2.edges) || return false
     for (c1, c2) in zip(env1.corners, env2.corners)
         !isapprox(c1, c2; kwargs...) && return false
     end
@@ -432,8 +409,7 @@ function VI.scalartype(::Type{<:AbstractCTMRGEnv{C, T}}) where {C, T}
 end
 
 function VI.zerovector(env::CTMRGEnv, ::Type{S}) where {S <: Number}
-    _zerovector = Base.Fix2(zerovector, S)
-    return CTMRGEnv(map(_zerovector, env.corners), map(_zerovector, env.edges))
+    return _map_env(Base.Fix2(zerovector, S), env)
 end
 function VI.zerovector!(env::AbstractCTMRGEnv)
     foreach(zerovector!, env.corners)
@@ -442,10 +418,7 @@ function VI.zerovector!(env::AbstractCTMRGEnv)
 end
 VI.zerovector!!(env::AbstractCTMRGEnv) = zerovector!(env)
 
-function VI.scale(env::CTMRGEnv, α::Number)
-    _scale = Base.Fix2(scale, α)
-    return CTMRGEnv(map(_scale, env.corners), map(_scale, env.edges))
-end
+VI.scale(env::AbstractCTMRGEnv, α::Number) = _map_env(Base.Fix2(scale, α), env)
 function VI.scale!(env::AbstractCTMRGEnv, α::Number)
     _scale! = Base.Fix2(scale!, α)
     foreach(_scale!, env.corners)
@@ -463,8 +436,8 @@ VI.scale!!(env₁::AbstractCTMRGEnv, env₂::AbstractCTMRGEnv, α::Number) = sca
 
 function VI.add(env₁::AbstractCTMRGEnv, env₂::AbstractCTMRGEnv, α::Number, β::Number)
     _add(x, y) = add(x, y, α, β)
-    return CTMRGEnv(
-        map(_add, env₁.corners, env₂.corners), map(_add, env₁.edges, env₂.edges)
+    return _rebuild_env(
+        env₁, map(_add, env₁.corners, env₂.corners), map(_add, env₁.edges, env₂.edges)
     )
 end
 function VI.add!(env₁::AbstractCTMRGEnv, env₂::AbstractCTMRGEnv, α::Number, β::Number)
