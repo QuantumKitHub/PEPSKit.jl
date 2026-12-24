@@ -43,7 +43,7 @@ Contract a routed MPO term in its enclosing patch, rotating column sweeps into r
 """
 function _expectation_value(
         ρ::InfinitePEPO, routed::RoutedMPOTerm, env::CTMRGEnv,
-        alg::BoundaryMPSContract,
+        alg::BoundaryMPSContract, allocator,
     )
     direction = alg.direction
     rowrange, colrange = _patch_ranges(first(routed))
@@ -54,7 +54,7 @@ function _expectation_value(
     end
     if sweep === :rows
         return _expectation_value_rows(
-            ρ, routed, env, rowrange, colrange, alg
+            ρ, routed, env, rowrange, colrange, alg, allocator
         )
     else
         unitcell = size(ρ)[1:2]
@@ -63,7 +63,7 @@ function _expectation_value(
         rotated_rowrange, rotated_colrange = _patch_ranges(first(rotated))
         return _expectation_value_rows(
             rotl90(ρ), rotated, rotl90(env),
-            rotated_rowrange, rotated_colrange, alg
+            rotated_rowrange, rotated_colrange, alg, allocator
         )
     end
 end
@@ -72,9 +72,9 @@ end
 Build a local tensor for row MPOs without observables by tracing the PEPO physical legs.
 """
 function _patch_site_tensor(
-        ρ::InfinitePEPO, ::Nothing, row::Int, col::Int,
+        ρ::InfinitePEPO, ::Nothing, row::Int, col::Int, allocator,
     )
-    return trace_physicalspaces(ρ[row, col, 1])
+    return trace_physicalspaces(ρ[row, col, 1], allocator)
 end
 
 """
@@ -82,23 +82,23 @@ Insert the MPO factor at a path site, or trace the PEPO physical legs at an off-
 """
 function _patch_site_tensor(
         ρ::InfinitePEPO, routed::RoutedMPOTerm,
-        row::Int, col::Int,
+        row::Int, col::Int, allocator,
     )
     A = ρ[row, col, 1]
     path, mpo = routed
     k = findfirst(==(CartesianIndex(row, col)), path)
-    isnothing(k) && return trace_physicalspaces(A)
+    isnothing(k) && return trace_physicalspaces(A, allocator)
 
     if k == 1
         direction = _step_direction(path[1], path[2])
-        return mpo_path_first(A, mpo[k], Val(direction))
+        return mpo_path_first(A, mpo[k], Val(direction), allocator)
     elseif k == length(path)
         direction = _step_direction(path[end], path[end - 1])
-        return mpo_path_last(A, mpo[k], Val(direction))
+        return mpo_path_last(A, mpo[k], Val(direction), allocator)
     else
         incoming = _step_direction(path[k], path[k - 1])
         outgoing = _step_direction(path[k], path[k + 1])
-        return mpo_path_middle(A, mpo[k], Val((incoming, outgoing)))
+        return mpo_path_middle(A, mpo[k], Val((incoming, outgoing)), allocator)
     end
 end
 
@@ -107,11 +107,11 @@ Contract and normalize a routed MPO term using row-oriented patch boundary contr
 """
 function _expectation_value_rows(
         ρ::InfinitePEPO, routed::RoutedMPOTerm, env::CTMRGEnv,
-        rowrange::UnitRange{Int}, colrange::UnitRange{Int}, alg::BoundaryMPSContract,
+        rowrange::UnitRange{Int}, colrange::UnitRange{Int}, alg::BoundaryMPSContract, allocator,
     )
     ρ, env = standardize_dualness(ρ, env)
-    numerator = _contract_patch_rows(ρ, routed, env, rowrange, colrange, alg)
-    norm = _contract_patch_rows(ρ, nothing, env, rowrange, colrange, alg)
+    numerator = _contract_patch_rows(ρ, routed, env, rowrange, colrange, alg, allocator)
+    norm = _contract_patch_rows(ρ, nothing, env, rowrange, colrange, alg, allocator)
     return numerator / norm
 end
 
@@ -121,15 +121,15 @@ Contract a complete PEPO patch row by row from north to south, optionally insert
 function _contract_patch_rows(
         ρ::InfinitePEPO, routed::Union{Nothing, RoutedMPOTerm},
         env::CTMRGEnv, rowrange::UnitRange{Int}, colrange::UnitRange{Int},
-        alg::BoundaryMPSContract,
+        alg::BoundaryMPSContract, allocator,
     )
     ψ = _north_boundary_mps(env, first(rowrange), colrange)
     for row in rowrange
-        W = _row_mpo(ρ, routed, env, row, colrange)
+        W = _row_mpo(ρ, routed, env, row, colrange, allocator)
         ψ = _contract_row(W, ψ, alg)
     end
     south = _south_boundary_mps(env, last(rowrange), colrange)
-    return dot_noconj(south, ψ)
+    return dot_noconj(south, ψ, allocator)
 end
 
 """
@@ -148,7 +148,7 @@ Legs 1, 3 need to be flipped to match standard MPS convention
 """
 function _row_mpo(
         ρ::InfinitePEPO, routed::Union{Nothing, RoutedMPOTerm},
-        env::CTMRGEnv, row::Int, colrange::UnitRange{Int},
+        env::CTMRGEnv, row::Int, colrange::UnitRange{Int}, allocator,
     )
     cmin, cmax = first(colrange), last(colrange)
     W = repartition(edge(env, WEST, row, cmin - 1), 1, 2)
@@ -156,7 +156,7 @@ function _row_mpo(
     append!(
         tensors,
         (
-            _patch_site_tensor(ρ, routed, row, col)
+            _patch_site_tensor(ρ, routed, row, col, allocator)
                 for col in colrange
         ),
     )

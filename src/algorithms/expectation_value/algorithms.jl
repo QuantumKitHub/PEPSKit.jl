@@ -31,6 +31,9 @@ The fields `zipup` and `dmrg` store these algorithms; `zipup = nothing` selects 
 With `direction = :auto`, wide and square patches are contracted north to south, and tall patches east to west.
 Use `direction = :rows` or `:columns` to select an orientation explicitly.
 
+The allocator passed to `expectation_value` supplies temporary storage for building the row MPOs and contracting the final boundary overlap.
+MPSKit manages temporary storage for Zipup and DMRG internally within each `approximate` call.
+
 Pass this algorithm as `expectation_value(ρ, O, env, BoundaryMPSContract(; kwargs...))`.
 """
 struct BoundaryMPSContract{Z, D} <: ContractionAlgorithm

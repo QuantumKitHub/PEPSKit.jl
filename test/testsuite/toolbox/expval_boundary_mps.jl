@@ -87,6 +87,16 @@ function toolbox_expval_boundary_mps_localoperator(AT)
         # Default truncation is resolved from the environment when the algorithm is applied.
         identity = LocalOperator(lattice, [CI(1, 1), CI(2, 1)] => id(d ⊗ d))
         @test expectation_value(ρ, identity, env, BoundaryMPSContract(; maxiter = 0)) ≈ 1
+        if AT === Vector
+            # A single term can safely reuse a CPU buffer even under a parallel scheduler.
+            allocator = PEPSKit.TensorOperations.BufferAllocator()
+            for direction in (:rows, :columns), maxiter in (0, 1)
+                alg = BoundaryMPSContract(; trunc = truncrank(2), maxiter, direction)
+                @test expectation_value(ρ, identity, env, alg; allocator) ≈ 1
+                @test length(allocator) > 0
+                @test isempty(allocator) # All temporary storage has been released.
+            end
+        end
         for alg in (
                 BoundaryMPSContract(; trunc = truncrank(2)),
                 BoundaryMPSContract(Zipup(; trunc = truncrank(2)), DMRG(; maxiter = 1, verbosity = 0)),

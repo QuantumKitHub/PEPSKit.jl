@@ -167,7 +167,7 @@ end
 
 Trace out the physical indices of a PEPO tensor, obtaining a partition function tensor.
 """
-function trace_physicalspaces(O::PEPOTensor)
-    @plansor t[W S; N E] := O[p p; N E S W]
+function trace_physicalspaces(O::PEPOTensor, allocator = DefaultAllocator())
+    @plansor allocator = allocator t[W S; N E] := O[p p; N E S W]
     return t
 end

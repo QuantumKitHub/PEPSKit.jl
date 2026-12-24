@@ -25,7 +25,7 @@ function local_expectation_value(
         return local_expectation_value(sites, ρ, term, env, ExactContract(), allocator)
     end
     routed = _route_mpo_term(sites, term, physicalspace(ρ))
-    return _expectation_value(ρ, routed, env, alg)
+    return _expectation_value(ρ, routed, env, alg, allocator)
 end
 
 

@@ -89,7 +89,7 @@ end
 """
 Act the first tensor `op` of an OBC-MPO on PEPO tensor `A` and fuse the outgoing MPO string with the virtual space of `A` along `direction`.
 """
-function mpo_path_first(A::PEPOTensor, op, direction::Val{D}) where {D}
+function mpo_path_first(A::PEPOTensor, op, direction::Val{D}, allocator = DefaultAllocator()) where {D}
     _check_pepo_first_physicalspace(A, op)
     direction_index = _mpo_path_direction(D)
     A′ = twistdual(A, 2)
@@ -97,13 +97,13 @@ function mpo_path_first(A::PEPOTensor, op, direction::Val{D}) where {D}
         fuser(storagetype(A), domain(A, direction_index)', space(op, 3)),
         direction_index,
     )
-    return _mpo_path_first(A′, op, F, direction)
+    return _mpo_path_first(A′, op, F, direction, allocator)
 end
 
 """
 Contract a prepared PEPO tensor with the first MPO tensor and its outgoing fuser.
 """
-@generated function _mpo_path_first(A, op, F, ::Val{direction}) where {direction}
+@generated function _mpo_path_first(A, op, F, ::Val{direction}, allocator) where {direction}
     virtual_label = _mpo_path_virtual_label(direction)
     fused_label = Symbol(virtual_label, :r)
 
@@ -113,14 +113,14 @@ Contract a prepared PEPO tensor with the first MPO tensor and its outgoing fuser
     F_e = tensorexpr(:F, fused_label, (virtual_label, :r))
     rhs = Expr(:call, :*, op_e, A_e, F_e)
     return macroexpand(
-        @__MODULE__, :(return @tensoropt $result_e := $rhs)
+        @__MODULE__, :(return @tensor opt = true allocator = allocator $result_e := $rhs)
     )
 end
 
 """
 Act the last tensor `op` of an OBC-MPO on PEPO tensor `A` and fuse the incoming MPO string with the virtual space of `A` along `direction`.
 """
-function mpo_path_last(A::PEPOTensor, op, direction::Val{D}) where {D}
+function mpo_path_last(A::PEPOTensor, op, direction::Val{D}, allocator = DefaultAllocator()) where {D}
     _check_pepo_last_physicalspace(A, op)
     direction_index = _mpo_path_direction(D)
     A′ = twistdual(A, 2)
@@ -128,13 +128,13 @@ function mpo_path_last(A::PEPOTensor, op, direction::Val{D}) where {D}
         fuser(storagetype(A), domain(A, direction_index), space(op, 1)'),
         direction_index,
     )
-    return _mpo_path_last(A′, op, F, direction)
+    return _mpo_path_last(A′, op, F, direction, allocator)
 end
 
 """
 Contract a prepared PEPO tensor with the last MPO tensor and its incoming fuser.
 """
-@generated function _mpo_path_last(A, op, F, ::Val{direction}) where {direction}
+@generated function _mpo_path_last(A, op, F, ::Val{direction}, allocator) where {direction}
     virtual_label = _mpo_path_virtual_label(direction)
     fused_label = Symbol(virtual_label, :l)
 
@@ -144,14 +144,14 @@ Contract a prepared PEPO tensor with the last MPO tensor and its incoming fuser.
     A_e = tensorexpr(:A, (:din, :dout), (:N, :E, :S, :W))
     rhs = Expr(:call, :*, F_e, op_e, A_e)
     return macroexpand(
-        @__MODULE__, :(return @tensoropt $result_e := $rhs)
+        @__MODULE__, :(return @tensor opt = true allocator = allocator $result_e := $rhs)
     )
 end
 
 """
 Act the middle tensor `op` of an MPO on PEPO tensor `A` and fuse the incoming and outgoing MPO strings with the virtual space of `A` along `directions = (incoming, outgoing)`.
 """
-function mpo_path_middle(A::PEPOTensor, op, directions::Val{D}) where {D}
+function mpo_path_middle(A::PEPOTensor, op, directions::Val{D}, allocator = DefaultAllocator()) where {D}
     incoming, outgoing = D
     incoming == outgoing &&
         throw(ArgumentError("MPO path should enter and exit in different directions"))
@@ -167,14 +167,14 @@ function mpo_path_middle(A::PEPOTensor, op, directions::Val{D}) where {D}
         fuser(storagetype(A), domain(A, outgoing_index)', space(op, 4)),
         outgoing_index,
     )
-    return _mpo_path_middle(A′, op, Fin, Fout, directions)
+    return _mpo_path_middle(A′, op, Fin, Fout, directions, allocator)
 end
 
 """
 Contract a prepared PEPO tensor with a middle MPO tensor and its incoming and outgoing fusers.
 """
 @generated function _mpo_path_middle(
-        A, op, Fin, Fout, ::Val{directions}
+        A, op, Fin, Fout, ::Val{directions}, allocator
     ) where {directions}
     incoming, outgoing = directions
     incoming_label = _mpo_path_virtual_label(incoming)
@@ -194,7 +194,7 @@ Contract a prepared PEPO tensor with a middle MPO tensor and its incoming and ou
     )
     rhs = Expr(:call, :*, Fin_e, op_e, A_e, Fout_e)
     return macroexpand(
-        @__MODULE__, :(return @tensoropt $result_e := $rhs)
+        @__MODULE__, :(return @tensor opt = true allocator = allocator $result_e := $rhs)
     )
 end
 

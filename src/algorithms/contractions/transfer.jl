@@ -32,7 +32,7 @@ end
 
 
 """
-    edge_transfer_right(v, Et, Eb)
+    edge_transfer_right(v, Et, Eb, allocator = DefaultAllocator())
 
 Apply an edge transfer matrix to the right.
 
@@ -45,14 +45,14 @@ Apply an edge transfer matrix to the right.
 @generated function edge_transfer_right(
         v::AbstractTensorMap{<:Any, S, 1, N₁},
         Etop::CTMRGEdgeTensor{<:Any, S, N₂},
-        Ebot::CTMRGEdgeTensor{<:Any, S, N₂}
+        Ebot::CTMRGEdgeTensor{<:Any, S, N₂}, allocator = DefaultAllocator()
     ) where {S, N₁, N₂}
     t_out = tensorexpr(:v′, -1, -(2:(N₁ + 1)))
     t_top = tensorexpr(:Etop, (-1, (3:(N₂ + 1))...), 1)
     t_bot = tensorexpr(:Ebot, (2, (3:(N₂ + 1))...), -(N₁ + 1))
     t_in = tensorexpr(:v, 1, (-(2:N₁)..., 2))
     return macroexpand(
-        @__MODULE__, :(return @tensor $t_out := $t_top * $t_bot * $t_in)
+        @__MODULE__, :(return @tensor allocator = allocator $t_out := $t_top * $t_bot * $t_in)
     )
 end
 
@@ -257,15 +257,15 @@ south_site(k::Int, N::Int) = N + 1 - k
 """
 Contract opposite-oriented boundary MPSs without conjugation.
 """
-function dot_noconj(south::FiniteMPS, north::FiniteMPS)
+function dot_noconj(south::FiniteMPS, north::FiniteMPS, allocator = DefaultAllocator())
     N = length(north)
     length(south) == N || throw(DimensionMismatch("boundary lengths must match"))
     right = isomorphism(storagetype(north.AR[N]), domain(north.AR[N]), space(south.AL[1], 1))
     for k in N:-1:1
         top = k == 1 ? north.AC[k] : north.AR[k]
         bottom = k == 1 ? south.AC[N] : south.AL[south_site(k, N)]
-        right = edge_transfermatrix(top, bottom) * right
+        right = edge_transfer_right(right, top, bottom, allocator)
     end
     left = isomorphism(storagetype(right), domain(south.AC[N]), space(north.AC[1], 1))
-    return tr(left * right)
+    return @plansor allocator = allocator left[a; b] * right[b; a]
 end
