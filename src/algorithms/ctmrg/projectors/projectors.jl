@@ -77,7 +77,7 @@ end
 
 """Resolve fixed spaces once before iterating, leaving explicit truncations unchanged."""
 fix_spaces(alg::CTMRGAlgorithm, env) =
-    @set alg.projector_alg = fix_spaces(alg.projector_alg, env)
+    _resolve_block_tol(@set alg.projector_alg = fix_spaces(alg.projector_alg, env))
 function fix_spaces(alg::ProjectorAlgorithm, env)
     alg.trunc isa FixedSpaceTruncation || return alg
     return _set_truncation(alg, _fixedspace_truncation(env))

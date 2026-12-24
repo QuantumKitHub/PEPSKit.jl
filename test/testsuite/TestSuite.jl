@@ -83,6 +83,12 @@ using .CompressLocal
 
 # CTMRG
 # -----
+module CTMRGBlockKrylov
+    include("ctmrg/block_krylov.jl")
+    export ctmrg_block_krylov
+end
+using .CTMRGBlockKrylov
+
 module CTMRGContractions
     include("ctmrg/contractions.jl")
     export ctmrg_contractions_random_cartesian_spaces, ctmrg_contractions_specific_u1_spaces

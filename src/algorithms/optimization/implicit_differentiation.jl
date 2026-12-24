@@ -209,7 +209,7 @@ Evaluating the gradient of the cost function for CTMRG:
 
 """Keep the boundary spaces fixed during differentiation."""
 function _set_fixed_truncation(alg::CTMRGAlgorithm, env)
-    return @set alg.projector_alg = _set_truncation(alg.projector_alg, _fixedspace_truncation(env))
+    return _resolve_block_tol(@set alg.projector_alg = _set_truncation(alg.projector_alg, _fixedspace_truncation(env)))
 end
 
 """Fix the boundary spaces and select the retained-subspace pullback for a differentiation sweep."""

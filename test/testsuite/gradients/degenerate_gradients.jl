@@ -69,6 +69,15 @@ function test_degenerate_gradient(AT, scheme::Symbol, projector::Symbol)
         _, g = energy_and_gradient(ψ, env, alg, mode, H)
         @test gradient_derivative(ψ, env, dir, g) ≈ fd rtol = 1.0e-7 atol = 1.0e-8
     end
+    @testset "Warm block Krylov" begin
+        fwd_alg = BlockKrylov(env)
+        decomposition_alg = (c4v ? EighAdjoint : SVDAdjoint)(; fwd_alg)
+        alg = ctmrg_algorithm(scheme, projector; decomposition_alg)
+        warm, stats = leading_boundary(env, ψ, alg)
+        @test stats.converged && all(!isnothing, fwd_alg.starts)
+        _, g = energy_and_gradient(ψ, warm, alg, mode, H)
+        @test gradient_derivative(ψ, warm, dir, g) ≈ fd rtol = 1.0e-7 atol = 1.0e-8
+    end
     @testset "Boundary and convergence diagnostics" begin
         allocator = PEPSKit.scheduler_allocator(ψ)
         expected, stats = leading_boundary(env, ψ, full; allocator)

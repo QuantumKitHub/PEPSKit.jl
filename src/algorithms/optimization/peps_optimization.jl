@@ -132,6 +132,36 @@ function _OptimizationAlgorithm(;
     end
 end
 
+"""Keep the accepted boundary's starts separate from pending OptimKit line-search trials."""
+_trial_boundaries(alg, env, reuse, finalize!) = ((boundary, _) -> boundary), finalize!
+function _trial_boundaries(alg::BlockCTMRG, env, reuse, finalize!)
+    starts = alg.projector_alg.decomposition_alg.fwd_alg.starts
+    if !reuse
+        fresh = (boundary, _) -> @set(
+            boundary.projector_alg.decomposition_alg.fwd_alg.starts = fill!(similar(starts), nothing)
+        )
+        return fresh, finalize!
+    end
+    # OptimKit evaluates the initial point without calling finalize! and can later
+    # accept any trial, including the parent. Each retraction owns a distinct env.
+    pending = IdDict(env => starts)
+    """Share the parent's read-only tensors until a trial replaces its own entries."""
+    function trial(boundary, x)
+        local_starts = get!(() -> copy(starts), pending, x)
+        return @set boundary.projector_alg.decomposition_alg.fwd_alg.starts = local_starts
+    end
+    """Promote the starts paired with the finalized environment, invalidating unknown pairs."""
+    function accept!(x, f, g, iter)
+        point, f, g = finalize!(x, f, g, iter)
+        selected = get(pending, point[2], nothing)
+        isnothing(selected) ? fill!(starts, nothing) : copyto!(starts, selected)
+        empty!(pending)
+        pending[point[2]] = starts
+        return point, f, g
+    end
+    return trial, accept!
+end
+
 """
     fixedpoint(operator, peps₀::InfinitePEPS, env₀; kwargs...) -> peps_final, env_final, cost_final, info
     # expert version:
@@ -272,6 +302,8 @@ function fixedpoint(
         )
     end
 
+    trial_boundary, accept! = _trial_boundaries(parent_alg(alg.boundary_alg), env₀, alg.reuse_env, finalize!)
+
     T = promote_type(real(scalartype(peps₀)), real(scalartype(env₀)))
 
     # initialize info collection vectors
@@ -286,7 +318,7 @@ function fixedpoint(
 
     # set up finalizer to update `tol_state` and record info after each accepted optimization step
     tracked_finalizer = TrackedFinalizer(
-        tol_state, contraction_metrics, gradnorms_unitcell, times, finalize!,
+        tol_state, contraction_metrics, gradnorms_unitcell, times, accept!,
     )
 
     # normalize the initial guess
@@ -313,11 +345,12 @@ function fixedpoint(
         hasconverged, shouldstop, (finalize!) = tracked_finalizer,
     ) do (peps, env)
         start_time = time()
-        boundary_alg = adapt_solver(
+        adapted = adapt_solver(
             alg.boundary_alg;
             iter = tracked_finalizer.tol_state.iter,
             g_global = tracked_finalizer.tol_state.gradnorm
         )
+        boundary_alg = trial_boundary(adapted, env)
         # gradient tolerance is scaled relative to the boundary algorithm's own
         # (just-updated) effective tolerance, not directly to the gradient norm; that tolerance
         # already decays with the iteration, so `iter` is not passed a second time
@@ -493,12 +526,12 @@ of each optimization step.
 
 $(TYPEDFIELDS)
 """
-mutable struct TrackedFinalizer{A, B, C}
+mutable struct TrackedFinalizer{A, B, C, F}
     tol_state::A
     const contraction_metrics::Vector{B}
     const gradnorms_unitcell::Vector{C}
     const times::Vector{Float64}
-    const finalize!
+    const finalize!::F
 end
 
 """

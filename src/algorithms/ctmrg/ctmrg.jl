@@ -126,6 +126,7 @@ function leading_boundary(
         for iter in 1:(alg.maxiter)
             env_prev = env
             env, info_iter = ctmrg_iteration(network, env, fixed, allocator)
+            _update_starts!(fixed, info_iter, env, env_prev, allocator)
             η, CS, TS = calc_convergence_lazy(env, env_prev, CS, TS, alg; exact = iter == alg.maxiter)
 
             if η ≤ alg.tol && iter ≥ alg.miniter
