@@ -28,7 +28,7 @@ end
 function _cost_function_rrule(config, peps, env, O, scheduler, allocator)
     checklattice(peps, O, peps)
     E, ∂peps, ∂env = tmapreduce(_add_terms, collect(O.terms); scheduler) do (inds, operator)
-        e, term_pullback = rrule_via_ad(config, (ψ, ε) -> local_expectation_value(inds, ψ, operator, ψ, ε, allocator), peps, env)
+        e, term_pullback = rrule_via_ad(config, (ψ, ε) -> local_expectation_value(inds, ψ, operator, ψ, ε, ExactContract(), allocator), peps, env)
         _, ∂ψ, ∂ε = term_pullback(one(real(e))) # gradient of real(e)
         return e, unthunk(∂ψ), unthunk(∂ε)
     end
