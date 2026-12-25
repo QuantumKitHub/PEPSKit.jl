@@ -201,8 +201,8 @@ function MPSKit.timestep(
     end
 end
 
-"""Log the weight change and, when a Hamiltonian is supplied, the energy per site."""
-function _log_su_progress(state::SUState, env0::SUWeight, H, diff, elapsed)
+"""Log time evolution progress."""
+function _log_progress(state::SUState, env0::SUWeight, H, diff, elapsed)
     (; iter, psi, env) = state
     @log_convergence "Space of x-weight at [1, 1] = $(space(env[1, 1, 1], 1))"
     if isnothing(H)
@@ -212,7 +212,8 @@ function _log_su_progress(state::SUState, env0::SUWeight, H, diff, elapsed)
         )
     else
         # TODO: convert to BPEnv instead
-        energy = real(expectation_value(psi, H, CTMRGEnv(env))) / prod(size(psi))
+        ctmenv = CTMRGEnv(env)
+        energy = real(expectation_value(psi, H, ctmenv)) / prod(size(psi))
         @log_convergence @sprintf(
             "SU iter %-7d: E ≈ %.5f, |Δλ| = %.3e. Time = %.3f s/it",
             iter, energy, diff, elapsed
@@ -268,15 +269,13 @@ function _time_evolve(
         diff = isnothing(H) ? nothing : compare_weights(env0, env)
         converged = !isnothing(diff) && diff < tol
         stop = converged || iter == it.nstep
-
         if check_interval > 0 && (iter == 1 || stop || iter % check_interval == 0)
-            _log_su_progress(it.state, env0, H, diff, time() - time0)
+            _log_progress(it.state, env0, H, diff, time() - time0)
         end
         if !stop
             env0, time0 = env, time()
             continue
         end
-
         if converged
             @log_convergence "SU: bond weights have converged."
         elseif !isnothing(diff) && diff >= tol
