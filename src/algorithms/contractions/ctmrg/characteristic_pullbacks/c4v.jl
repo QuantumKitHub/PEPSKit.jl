@@ -50,9 +50,9 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
     # E´ = _project_hermitian(E´raw),  E´raw = contract_E´(U', EnVd)
     ΔE´raw = _project_hermitian_pullback(ΔE´)
 
-    # EnVd enters E´raw and W = contract_EwCEnVd(Ep, Ch, EnVd), contracted with EpC = Ep Ch
-    @tensor allocator = allocator ΔEnVd[n wa wb sa sb; e] :=
-        U[n wa wb; x] * ΔE´raw[x sa sb; e] + conj(EpC[w wa wb; n]) * ΔW[w sa sb; e]
+    # EnVd enters E´raw and W = contract_EwCEnVd(Ep, Ch, EnVd), which is contract_EiCiEPL(EpC, EnVd)
+    ΔEnVd = _c4v_EnVd_cotangent(U, ΔE´raw, allocator)
+    ΔEnVd = _eiciepl_pullback_EPL!(ΔEnVd, ΔW, EpC, allocator)
 
     # EnVd = contract_EnVd(Eh, U, O), the network of contract_EPL
     if state
@@ -65,10 +65,8 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
     ΔCh = add(C´, ΔF1, -1, conj(ΔλC)) # conj(ΔλC) C´ - ΔF1
     ΔEh = add(E´, ΔF2, -1, conj(ΔλE)) # conj(ΔλE) E´ - ΔF2
     ΔU = W * ΔC´raw'
-    @tensor allocator = allocator begin
-        ΔU[n wa wb; x] += EnVd[n wa wb sa sb; e] * conj(ΔE´raw[x sa sb; e])
-        ΔEpC[w wa wb; n] := ΔW[w sa sb; e] * conj(EnVd[n wa wb sa sb; e])
-    end
+    ΔU = _c4v_U_cotangent!(ΔU, EnVd, ΔE´raw, allocator)
+    ΔEpC = _eiciepl_pullback_EiCi(ΔW, EnVd, allocator)
     ΔCh = mul!(ΔCh, Ep', ΔEpC, true, true)
     ΔEp = ΔEpC * Ch'
     ΔEh = add!(ΔEh, _physical_flip_pullback(ΔEp))
@@ -80,4 +78,22 @@ function _c4v_characteristic_pullback(cache, (ΔF1, ΔF2, ΔF3), ::Val{state}) w
     ΔE = _project_hermitian_pullback(ΔEh)
     Δu = add!(UL' * ΔU, ΔF3, -1)
     return ΔC, ΔE, Δu
+end
+
+# cotangents through E´raw = contract_E´(U', EnVd): of EnVd, and of U added to ΔU
+@generated function _c4v_EnVd_cotangent(U::EdgeTensor{S, N}, ΔE´, allocator) where {S, N}
+    ΔEnVd_e = _leftprojector_expr(:ΔEnVd, :NNW, :E, N - 1)
+    U_e = _edge_expr(:U, :NNW, :W, :W, N - 1)
+    ΔE´_e = _edge_expr(:ΔE´, :W, :E, :S, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔEnVd_e := $U_e * $ΔE´_e)
+    )
+end
+@generated function _c4v_U_cotangent!(ΔU::EdgeTensor{S, N}, EnVd, ΔE´, allocator) where {S, N}
+    ΔU_e = _edge_expr(:ΔU, :NNW, :W, :W, N - 1)
+    EnVd_e = _leftprojector_expr(:EnVd, :NNW, :E, N - 1)
+    ΔE´_e = _edge_expr(:ΔE´, :W, :E, :S, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔU_e += $EnVd_e * conj($ΔE´_e))
+    )
 end

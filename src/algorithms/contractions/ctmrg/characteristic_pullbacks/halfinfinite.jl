@@ -26,7 +26,10 @@ function halfinfinite_characteristic_pullbacks(network, C, E, s, U, V, iSfp, all
 end
 
 # legs of EPL twisted in its adjoints in `contract_PREPL` and `contract_EiCiEPL`
-_eplt_legs(EPL) = _twist_for_adjoint_legs(EPL, (1, 2, 3), (4, 5, 6))
+function _eplt_legs(EPL)
+    n = numind(EPL) ÷ 2
+    return _twist_for_adjoint_legs(EPL, ntuple(identity, n), ntuple(i -> n + i, n))
+end
 
 """
     _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator) -> (ΔPR, ΔEPL)
@@ -36,15 +39,37 @@ Pullback of `E´ = contract_PREPL(PR, EPL)` for the cotangent `ΔE´`, added to 
 function _prepl_pullback!(ΔPR, ΔEPL, ΔE´, PR, EPL, allocator)
     # the twisted copies and ΔPRc are temporaries from the allocator
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
-    PRt = _twist_for_adjoint!(temps, PR, allocator; contracted = (2, 3, 4), open = (1,))
+    n = numind(PR) - 1
+    PRt = _twist_for_adjoint!(temps, PR, allocator; contracted = ntuple(i -> i + 1, n), open = (1,))
     contracted, open = _eplt_legs(EPL)
-    ΔE´t = _twisted!(temps, ΔE´, open .- 2, allocator)
+    ΔE´t = _twisted!(temps, ΔE´, open .- (n - 1), allocator)
     ΔPRc = isempty(contracted) ? ΔPR : zerovector!(_temp!(temps, ΔPR, allocator))
-    @tensor allocator = allocator ΔPRc[x; a b c] += ΔE´t[x s1 s2; e] * conj(EPL[a b c s1 s2; e])
+    _prepl_pullback_PR!(ΔPRc, ΔE´t, EPL, allocator)
     isempty(contracted) || add!(ΔPR, twist!(ΔPRc, contracted .+ 1))
-    @tensor allocator = allocator ΔEPL[a b c s1 s2; e] += conj(PRt[x; a b c]) * ΔE´[x s1 s2; e]
+    _prepl_pullback_EPL!(ΔEPL, PRt, ΔE´, allocator)
     _release!(allocator, cp, temps)
     return ΔPR, ΔEPL
+end
+# cotangents of PR and EPL in `contract_PREPL`, added to ΔPR and ΔEPL
+@generated function _prepl_pullback_PR!(
+        ΔPR::RightProjector{S, N}, ΔE´, EPL, allocator
+    ) where {S, N}
+    ΔPR_e = _rightprojector_expr(:ΔPR, :SW, :W, N - 1)
+    ΔE´_e = _edge_expr(:ΔE´, :SW, :S, :S, N - 1)
+    EPL_e = _leftprojector_expr(:EPL, :W, :S, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔPR_e += $ΔE´_e * conj($EPL_e))
+    )
+end
+@generated function _prepl_pullback_EPL!(
+        ΔEPL, PR::RightProjector{S, N}, ΔE´, allocator
+    ) where {S, N}
+    ΔEPL_e = _leftprojector_expr(:ΔEPL, :W, :S, N - 1)
+    PR_e = _rightprojector_expr(:PR, :SW, :W, N - 1)
+    ΔE´_e = _edge_expr(:ΔE´, :SW, :S, :S, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔEPL_e += conj($PR_e) * $ΔE´_e)
+    )
 end
 """
     _eiciepl_pullback!(ΔEPL, Δ, EiCi, EPL, allocator, Val(env) = Val(true)) -> ΔEiCi
@@ -55,17 +80,37 @@ Pullback of `EiCiEPL = contract_EiCiEPL(EiCi, EPL)` for the cotangent `Δ`: adds
 function _eiciepl_pullback!(ΔEPL, Δ, EiCi, EPL, allocator, ::Val{env} = Val(true)) where {env}
     # the twisted copies are temporaries from the allocator
     cp, temps = allocator_checkpoint!(allocator), AbstractTensorMap[]
-    EiCit = _twist_for_adjoint!(temps, EiCi, allocator; contracted = (2, 3, 4), open = (1,))
+    n = numind(EiCi) - 1
+    EiCit = _twist_for_adjoint!(temps, EiCi, allocator; contracted = ntuple(i -> i + 1, n), open = (1,))
     contracted, open = _eplt_legs(EPL)
-    @tensor allocator = allocator ΔEPL[a b c s1 s2; e] += Δ[x s1 s2; e] * conj(EiCit[x b c; a])
+    _eiciepl_pullback_EPL!(ΔEPL, Δ, EiCit, allocator)
     if !env
         _release!(allocator, cp, temps)
         return nothing
     end
-    Δt = _twisted!(temps, Δ, open .- 2, allocator)
-    @tensor allocator = allocator ΔEiCi[x b c; a] := Δt[x s1 s2; e] * conj(EPL[a b c s1 s2; e])
+    Δt = _twisted!(temps, Δ, open .- (n - 1), allocator)
+    ΔEiCi = _eiciepl_pullback_EiCi(Δt, EPL, allocator)
     _release!(allocator, cp, temps)
-    return twist!(ΔEiCi, map(i -> i == 1 ? 4 : i, contracted))
+    return twist!(ΔEiCi, map(i -> i == 1 ? n + 1 : i, contracted))
+end
+# cotangents of EPL and EiCi in `contract_EiCiEPL`, the first added to ΔEPL
+@generated function _eiciepl_pullback_EPL!(
+        ΔEPL, Δ, EiCi::EdgeTensor{S, N}, allocator
+    ) where {S, N}
+    ΔEPL_e = _leftprojector_expr(:ΔEPL, :W, :S, N - 1)
+    Δ_e = _edge_expr(:Δ, :SW, :S, :S, N - 1)
+    EiCi_e = _edge_expr(:EiCi, :SW, :W, :W, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔEPL_e += $Δ_e * conj($EiCi_e))
+    )
+end
+@generated function _eiciepl_pullback_EiCi(Δ::EdgeTensor{S, N}, EPL, allocator) where {S, N}
+    ΔEiCi_e = _edge_expr(:ΔEiCi, :SW, :W, :W, N - 1)
+    Δ_e = _edge_expr(:Δ, :SW, :S, :S, N - 1)
+    EPL_e = _leftprojector_expr(:EPL, :W, :S, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ΔEiCi_e := $Δ_e * conj($EPL_e))
+    )
 end
 
 """

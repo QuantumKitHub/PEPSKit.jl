@@ -55,19 +55,30 @@ function contract_EnVd(
 end
 
 # northwest enlarged corner with its left projector
-function contract_EwCEnVd(Ew::EdgeTensor{S, 3}, C::CornerTensor{S}, EnVd::LeftProjector{S, 5}, allocator) where {S}
-    @autoopt @tensor allocator = allocator EwCEnVd[χ_WSW D_S_a D_S_b; χ_E] :=
-        Ew[χ_WSW D_W_a D_W_b; χ_WNW] *
-        C[χ_WNW; χ_NNW] *
-        EnVd[χ_NNW D_W_a D_W_b D_S_a D_S_b; χ_E]
-    return EwCEnVd
+@generated function contract_EwCEnVd(
+        Ew::EdgeTensor{S, N}, C::CornerTensor{S}, EnVd::LeftProjector{S}, allocator
+    ) where {S, N}
+    EwCEnVd_e = _edge_expr(:EwCEnVd, :WSW, :E, :S, N - 1)
+    Ew_e = _edge_expr(:Ew, :WSW, :WNW, :W, N - 1)
+    C_e = _corner_expr(:C, :WNW, :NNW)
+    EnVd_e = _leftprojector_expr(:EnVd, :NNW, :E, N - 1)
+    return macroexpand(
+        @__MODULE__,
+        :(return @autoopt @tensor allocator = allocator $EwCEnVd_e := $Ew_e * $C_e * $EnVd_e)
+    )
 end
 
 # north edge renormalization
 # NOTE: will need to be rewritten in terms of tensor multiplication for (future) fermion support
-function contract_E´(Ud::RightProjector{S, 3}, EnVd::LeftProjector{S, 5}, allocator) where {S}
-    @tensor allocator = allocator E´[-1 -2 -3; -4] := Ud[-1; 1 2 3] * EnVd[1 2 3 -2 -3; -4]
-    return E´
+@generated function contract_E´(
+        Ud::RightProjector{S, N}, EnVd::LeftProjector{S}, allocator
+    ) where {S, N}
+    E´_e = _edge_expr(:E´, :W, :E, :S, N - 1)
+    Ud_e = _rightprojector_expr(:Ud, :W, :NNW, N - 1)
+    EnVd_e = _leftprojector_expr(:EnVd, :NNW, :E, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $E´_e := $Ud_e * $EnVd_e)
+    )
 end
 
 """
@@ -351,22 +362,19 @@ function contract_EPL(
     return eipl
 end
 
-function contract_EiCiEPL(
-        EiCi::EdgeTensor{S, 3}, EPL::LeftProjector{S, 5}, allocator
-    ) where {S}
-    @tensor allocator = allocator ecepl[-1 -2 -3; -4] :=
-        EPL[1 2 3 -2 -3; -4] *
-        EiCi[-1 2 3; 1]
-    return ecepl
+@generated function contract_EiCiEPL(
+        EiCi::EdgeTensor{S, N}, EPL::LeftProjector{S}, allocator
+    ) where {S, N}
+    ecepl_e = _edge_expr(:ecepl, :SW, :S, :S, N - 1)
+    EPL_e = _leftprojector_expr(:EPL, :W, :S, N - 1)
+    EiCi_e = _edge_expr(:EiCi, :SW, :W, :W, N - 1)
+    return macroexpand(
+        @__MODULE__, :(return @tensor allocator = allocator $ecepl_e := $EPL_e * $EiCi_e)
+    )
 end
 
-function contract_PREPL(
-        PR::RightProjector{S, 3}, EPL::LeftProjector{S, 5}, allocator
-    ) where {S}
-    @tensor allocator = allocator E´[-1 -2 -3; -4] :=
-        PR[-1; 1 2 3] * EPL[1 2 3 -2 -3; -4]
-    return E´
-end
+# the contraction of `contract_E´`
+contract_PREPL(PR::RightProjector, EPL::LeftProjector, allocator) = contract_E´(PR, EPL, allocator)
 
 # contract two projectors into bond matrix; proxy for multiplication, but with fermion consistency
 function _contract_PR_PL(PR::RightProjector{S, N}, PL::LeftProjector{S, N}) where {S, N}
