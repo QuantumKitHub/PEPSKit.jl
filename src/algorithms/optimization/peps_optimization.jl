@@ -323,14 +323,14 @@ function fixedpoint(
         # already decays with the iteration, so `iter` is not passed a second time
         gradient_alg = adapt_solver(alg.gradient_alg; g_global = boundary_alg.tol)
         E, gs = withgradient(peps) do ψ
-            env′, info = hook_pullback(
+            env′, boundary_info = hook_pullback(
                 leading_boundary, env, ψ, boundary_alg;
                 alg_rrule = gradient_alg,
                 allocator = allocator
             )
             ignore_derivatives() do
                 alg.reuse_env && update!(env, env′)
-                tracked_finalizer.contraction_metrics[end] = info.contraction_metrics
+                tracked_finalizer.contraction_metrics[end] = boundary_info.contraction_metrics
             end
             return cost_function(ψ, env′, operator; allocator)
         end
