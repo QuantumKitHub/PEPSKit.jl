@@ -115,9 +115,6 @@ function _get_cluster_trunc(
         (dir, r, c) = _nn_bonddir(site1, site2)
         d = dir in (EAST, WEST) ? 1 : 2
         t = truncation_strategy(trunc, d, r, c)
-        if (dir in (WEST, SOUTH)) && isa(t, TruncationSpace)
-            t = truncspace(flip(t.space)')
-        end
-        return t
+        return dir in (WEST, SOUTH) ? _flip_trunc(t) : t
     end
 end
