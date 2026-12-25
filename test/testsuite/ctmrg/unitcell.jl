@@ -1,7 +1,10 @@
 using Test
+using TestExtras: @testinferred
 using Random
+using LinearAlgebra: dot
 using PEPSKit, Adapt
-using PEPSKit: ctmrg_iteration, compute_gauge_fix_gauge, ScramblingEnvGauge, default_allocator, SerialScheduler, fix_spaces
+using PEPSKit: ctmrg_iteration, compute_bond_gauges, ScramblingEnvGauge, default_allocator, SerialScheduler, fix_spaces
+using PEPSKit: apply_bond_gauges
 using TensorKit
 
 # settings
@@ -43,11 +46,22 @@ function test_unitcell(
     @test expectation_value(peps, random_op, env) isa Number
     @test expectation_value(peps, random_op, env′) isa Number
 
-    # test if gauge fixing routines run through
-    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env″, env′, ScramblingEnvGauge(), allocator)
-    @test signs isa Array
-    @test corner_phases isa Array
-    @test edge_phases isa Array
+    gauges = @testinferred compute_bond_gauges(env″, env′, ScramblingEnvGauge(), allocator)
+    fixed = @testinferred gauge_fix(env″, env′, gauges, allocator)
+    @test all(dot.(env′.corners, fixed.corners) .≈ 1)
+    @test all(dot.(env′.edges, fixed.edges) .≈ 1)
+    @test space.(fixed.corners) == space.(env′.corners)
+    @test space.(fixed.edges) == space.(env′.edges)
+
+    doubled_env = CTMRGEnv(repeat(env′.corners, 1, 1, 2), repeat(env′.edges, 1, 1, 2))
+    @test_throws ArgumentError gauge_fix(env″, doubled_env, gauges, allocator)
+    @test_throws ArgumentError gauge_fix(env″, env′, gauges[:, :, 1:1], allocator)
+
+    if alg isa SimultaneousCTMRG
+        U, V = @testinferred apply_bond_gauges(info.U, info.V, gauges, allocator)
+        @test space.(U) == space.(info.U)
+        @test space.(V) == space.(info.V)
+    end
     return nothing
 end
 
@@ -55,7 +69,7 @@ function ctmrg_unitcell_random_cartesian_spaces(AT; minimal::Bool = false)
     Random.seed!(91283219347)
     return @testset "Random Cartesian spaces with $ctm_alg ($AT)" for ctm_alg in
         (minimal ? ctm_algs_minimal : ctm_algs)
-        unitcell = (3, 3)
+        unitcell = (3, 4)
 
         Pspaces = ComplexSpace.(rand(2:3, unitcell...))
         Nspaces = ComplexSpace.(rand(2:4, unitcell...))

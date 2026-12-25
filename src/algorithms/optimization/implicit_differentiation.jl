@@ -227,14 +227,12 @@ function _rrule(
     alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
     alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
     env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    signs, = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
+    gauges = compute_bond_gauges(env_conv, env, alg_gauge, allocator)
     # `p` for state, `x` for environment
     function gauge_fixed_iteration(p, x)
-        # fix global phases relative to the fixed point inside the iteration
-        return fix_global_phases(
-            fix_relative_phases(ctmrg_iteration(InfiniteSquareNetwork(p), x, alg_fixed, allocator)[1], signs, allocator),
-            env
-        )
+        # normalize overlaps with the fixed point inside the iteration
+        env_next, = ctmrg_iteration(InfiniteSquareNetwork(p), x, alg_fixed, allocator)
+        return gauge_fix(env_next, env, gauges, allocator)
     end
     # prepare its pullback
     _, pullback = rrule_via_ad(config, gauge_fixed_iteration, state, env)
@@ -402,11 +400,11 @@ _default_solver_alg(::Type{<:ImplicitGradient}) = Defaults.gradient_implicit_sol
 _select_solver_alg_symbol(::Type{<:ImplicitGradient}, solver_alg) =
     IMPLICIT_SOLVER_SYMBOLS[solver_alg]
 
-function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vEighProjector}, signs, info)
-    return info.V * signs[1]'
+function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vEighProjector}, gauges, info)
+    return info.V * gauges[1]'
 end
-function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vQRProjector}, signs, info)
-    return info.Q * signs[1]'
+function _gauge_fix_c4v_projector(::C4vCTMRG{<:C4vQRProjector}, gauges, info)
+    return info.Q * gauges[1]'
 end
 
 function _check_algorithm_combination(::SequentialCTMRG, ::ImplicitGradient)
@@ -495,14 +493,14 @@ function _c4v_characteristic_root(state, env, alg::C4vCTMRG, allocator)
     alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
     alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
     env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    signs, corner_phases, edge_phases = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
-    env_fixed = fix_phases(env_conv, signs, corner_phases, edge_phases, allocator)
+    gauges = compute_bond_gauges(env_conv, env, alg_gauge, allocator)
+    env_fixed = gauge_fix(env_conv, env, gauges, allocator)
 
     # NOTE: explicitly keeping corner non-diagonal and (possibly) complex, for use in the backwards pass
     C, E = env_fixed.corners[NORTHWEST, 1, 1], env_fixed.edges[NORTH, 1, 1]
 
     # gauge-fix projector accordingly
-    U = _gauge_fix_c4v_projector(alg, signs, info)
+    U = _gauge_fix_c4v_projector(alg, gauges, info)
 
     # get the projector nullspace
     UL = left_null(U)
@@ -692,9 +690,9 @@ function _halfinfinite_characteristic_root(state, env, alg::SimultaneousCTMRG, a
     # gauge-fix SVD isometries
     alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
     env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    signs, = compute_gauge_fix_gauge(env_conv, env, ScramblingEnvGauge(), allocator)
+    gauges = compute_bond_gauges(env_conv, env, ScramblingEnvGauge(), allocator)
     S = normalize.(info.S)
-    U, V = fix_relative_phases(info.U, info.V, signs, allocator)
+    U, V = apply_bond_gauges(info.U, info.V, gauges, allocator)
 
     # pretend the singular values matrices are just arbitrary complex tensors
     s = map(S) do s

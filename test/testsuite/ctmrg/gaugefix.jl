@@ -1,4 +1,5 @@
 using Test
+using TestExtras: @testinferred
 using Random
 using PEPSKit
 using TensorKit
@@ -101,7 +102,7 @@ function ctmrg_gaugefix_asymmetric(AT; minimal::Bool = false)
         allocator = default_allocator(n, SerialScheduler())
         env, = leading_boundary(env_pre, psi, alg)
         env′, = ctmrg_iteration(n, env, fix_spaces(alg, env), allocator)
-        env_fixed = gauge_fix(env′, env, gauge_alg, allocator)
+        env_fixed = @testinferred gauge_fix(env′, env, gauge_alg, allocator)
         env_diff = calc_elementwise_convergence(env, env_fixed)
         @info "Diff between iters = $(env_diff)"
         @test env_diff ≈ 0 atol = atol
@@ -123,7 +124,7 @@ function ctmrg_gaugefix_c4v(AT; minimal::Bool = false)
         allocator = default_allocator(n, SerialScheduler())
         env, = leading_boundary(env_pre, psi, alg)
         env′, = ctmrg_iteration(n, env, fix_spaces(alg, env), allocator)
-        env_fixed = gauge_fix(env′, env, gauge_alg, allocator)
+        env_fixed = @testinferred gauge_fix(env′, env, gauge_alg, allocator)
         env_diff = calc_elementwise_convergence(env, env_fixed)
         @info "Diff between iters = $(env_diff)"
         @test env_diff ≈ 0 atol = atol
