@@ -37,5 +37,10 @@ function timeevol_timestep(AT)
         @test info1 == info2 == info3
         @test evolver.allocator === allocator
         @test saved == snapshot # later scratch reuse must not overwrite earlier outputs
+
+        # Convergence checks are independent of progress logging.
+        early = TimeEvolver(ψ0, H, dt, nstep, alg, env0)
+        @test time_evolve(early, H; tol = Inf, check_interval = 0) == saved
+        @test early.state.iter == 1
     end
 end
