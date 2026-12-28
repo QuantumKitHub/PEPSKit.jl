@@ -221,17 +221,18 @@ function _rrule(
     )
     _check_algorithm_combination(alg, gradmode)
 
-    env, = leading_boundary(envinit, state, alg; allocator)
+    env, info = leading_boundary(envinit, state, alg; allocator)
 
     # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
     alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
     alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    gauges = compute_bond_gauges(env_conv, env, alg_gauge, allocator)
     # `p` for state, `x` for environment
     function gauge_fixed_iteration(p, x)
-        # normalize overlaps with the fixed point inside the iteration
         env_next, = ctmrg_iteration(InfiniteSquareNetwork(p), x, alg_fixed, allocator)
+        # Freeze the bond gauges from this sweep while differentiating overlap normalization.
+        gauges = ignore_derivatives() do
+            return compute_bond_gauges(env_next, env, alg_gauge, allocator)
+        end
         return gauge_fix(env_next, env, gauges, allocator)
     end
     # prepare its pullback
