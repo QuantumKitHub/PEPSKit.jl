@@ -47,8 +47,9 @@ Compute the normalized and Hermitian-symmetrized C₄ᵥ enlarged corner.
     |   |
 ```
 """
-function c4v_enlarge(network, env, ::C4vEighProjector, allocator)
-    enlarged_corner = TensorMap(EnlargedCorner(network, env, (NORTHWEST, 1, 1)), allocator)
+function c4v_enlarge(network, C, E, Ew, ::C4vEighProjector, allocator)
+    west = isnothing(Ew) ? physical_flip(E) : Ew
+    enlarged_corner = enlarge_northwest_corner(west, C, E, network[1, 1], allocator)
     enlarged_corner = project_hermitian(enlarged_corner)
     return normalize(enlarged_corner)
 end

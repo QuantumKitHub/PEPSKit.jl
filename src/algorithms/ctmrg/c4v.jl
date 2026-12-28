@@ -94,16 +94,29 @@ convergence_tensors(env::C4vCTMRGEnv, ::C4vCTMRG) =
     (view(env.corners, 1:1, :, :), view(env.edges, 1:1, :, :))
 
 function ctmrg_iteration(network, env::C4vCTMRGEnv, alg::C4vCTMRG, allocator)
+    (corner, edge), info = _c4v_iteration(
+        network, only(env.corners), env.edges[NORTH], alg, allocator, env.edges[WEST]
+    )
+    return C4vCTMRGEnv(corner, edge), info
+end
+
+"""Update the independent C₄ᵥ corner and north edge, reusing the west edge when available."""
+function _c4v_iteration(network, C, E, alg::C4vCTMRG, allocator, Ew = nothing)
     projector_alg = alg.projector_alg
-    enlarged_corner = c4v_enlarge(network, env, projector_alg, allocator)
+    enlarged_corner = c4v_enlarge(network, C, E, Ew, projector_alg, allocator)
     projector, info = c4v_projector!(enlarged_corner, projector_alg)
-    edge′ = c4v_renormalize_edge(network, env, projector, allocator)
+    edge′ = c4v_renormalize_edge(network, E, projector, allocator)
     corner′ = c4v_renormalize_corner(edge′, projector, info, projector_alg, allocator)
-    return C4vCTMRGEnv(corner′, edge′), info
+    return (corner′, edge′), info
+end
+
+"""Enlarge a C₄ᵥ corner using the edges stored in a full environment."""
+function c4v_enlarge(network, env, alg::ProjectorAlgorithm, allocator)
+    return c4v_enlarge(network, env.corners[NORTHWEST], env.edges[NORTH], env.edges[WEST], alg, allocator)
 end
 
 """Report unsupported projector algorithms when enlarging a C₄ᵥ corner."""
-function c4v_enlarge(network, env, alg::ProjectorAlgorithm, allocator)
+function c4v_enlarge(network, C, E, Ew, alg::ProjectorAlgorithm, allocator)
     throw(ArgumentError("Unknown C4v projector algorithm $(typeof(alg))"))
 end
 
@@ -116,9 +129,9 @@ Renormalize the single C₄ᵥ edge tensor.
                 |
 ```
 """
-function c4v_renormalize_edge(network, env::C4vCTMRGEnv, projector, allocator)
+function c4v_renormalize_edge(network, edge::CTMRGEdgeTensor, projector, allocator)
     # TODO: possible missing twists for fermions
-    new_edge = renormalize_north_edge(env.edges[1], projector, projector', network[1, 1], allocator)
+    new_edge = renormalize_north_edge(edge, projector, projector', network[1, 1], allocator)
     # additional Hermitian projection step for numerical stability
     return normalize(_project_hermitian(new_edge))
 end

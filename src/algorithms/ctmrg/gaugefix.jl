@@ -25,15 +25,18 @@ function gauge_fix(
     return fix_phases(envfinal, signs, corner_phases, edge_phases, allocator)
 end
 
-"""Align the gauges of two environments with matching corner and edge spaces."""
-function compute_gauge_fix_gauge(envfinal::E, envprev::E, alg::ScramblingEnvGauge, allocator) where {E <: AbstractCTMRGEnv}
+"""Check the environment spaces before computing the relative phases."""
+function _checked_relative_phases(envfinal::E, envprev::E, alg::ScramblingEnvGauge, allocator) where {E <: AbstractCTMRGEnv}
     for (final, prev) in ((envfinal.corners, envprev.corners), (envfinal.edges, envprev.edges))
         axes(final) == axes(prev) && all(i -> space(final[i]) == space(prev[i]), eachindex(final)) ||
             throw(ArgumentError("Spaces of envfinal and envprev are not the same"))
     end
+    return compute_relative_phases(envfinal, envprev, alg, allocator)
+end
 
-    # find relative phases
-    signs = compute_relative_phases(envfinal, envprev, alg, allocator)
+"""Align the gauges of two environments with matching corner and edge spaces."""
+function compute_gauge_fix_gauge(envfinal::E, envprev::E, alg::ScramblingEnvGauge, allocator) where {E <: AbstractCTMRGEnv}
+    signs = _checked_relative_phases(envfinal, envprev, alg, allocator)
 
     # find additional global phases
     corner_phases, edge_phases = compute_global_phases(
@@ -126,28 +129,27 @@ function _line_fixedpoint_isometries(tops, bottoms, allocator)
 end
 
 function compute_relative_phases(envfinal::C4vCTMRGEnv{C, T}, envprev::C4vCTMRGEnv{C, T}, ::ScramblingEnvGauge, allocator) where {C, T}
-    # "general" algorithm from https://arxiv.org/abs/2311.11894
-    Tprev = envprev.edges[1, 1, 1]
-    Tfinal = envfinal.edges[1, 1, 1]
+    σ = _c4v_bond_gauge(envfinal.edges[NORTH], envprev.edges[NORTH], allocator)
+    return fill(σ, (4, 1, 1))
+end
 
+"""Compute the shared C₄ᵥ bond gauge from the two north edges."""
+function _c4v_bond_gauge(Tfinal::CTMRGEdgeTensor, Tprev::CTMRGEdgeTensor, allocator)
+    # "general" algorithm from https://arxiv.org/abs/2311.11894
     # Random Hermitian MPS of same bond dimension
     # (make Hermitian such that T-M transfer matrix has real eigenvalues)
     M = _project_hermitian(randn(storagetype(Tfinal), space(Tfinal)))
 
     # Find right fixed points of mixed transfer matrices
     eigsolve_alg = Lanczos() # real eigenvalues
-    ρprev = right_transfermatrix_fixedpoint([Tprev], [M], eigsolve_alg; allocator)
-    ρfinal = right_transfermatrix_fixedpoint([Tfinal], [M], eigsolve_alg; allocator)
+    ρprev = right_transfermatrix_fixedpoint((Tprev,), (M,), eigsolve_alg; allocator)
+    ρfinal = right_transfermatrix_fixedpoint((Tfinal,), (M,), eigsolve_alg; allocator)
 
     # Decompose and multiply
     Qprev, = left_orth!(ρprev; positive = true)
     Qfinal, = left_orth!(ρfinal; positive = true)
 
-    σ = Qprev * Qfinal'
-
-    signs = fill(σ, (4, 1, 1))
-
-    return signs
+    return Qprev * Qfinal'
 end
 
 # this is a bit of a hack to get the fixed point of the mixed transfer matrix
