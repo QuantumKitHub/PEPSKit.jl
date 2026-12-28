@@ -209,11 +209,33 @@ function _set_fixed_truncation(alg::CTMRGAlgorithm, env)
     return fix_spaces(alg_fixed, env)
 end
 
+"""Differentiate C₄ᵥ reconstruction with AD and apply the fixed-point rule only to the independent tensors."""
+function _rrule(
+        gradmode::FixedPointGradient, config::RuleConfig, ::typeof(leading_boundary),
+        envinit::C4vCTMRGEnv, state, alg::C4vCTMRG; allocator = scheduler_allocator(state)
+    )
+    function boundary(env, p, a)
+        (C, E), info = hook_pullback(_c4v_boundary, env, p, a; alg_rrule = gradmode, allocator)
+        return C4vCTMRGEnv(C, E), info
+    end
+    return rrule_via_ad(config, boundary, envinit, state, alg)
+end
+
+"""Return the independent tensors of a converged C₄ᵥ boundary."""
+function _c4v_boundary(envinit::C4vCTMRGEnv, state, alg::C4vCTMRG; kwargs...)
+    env, info = leading_boundary(envinit, state, alg; kwargs...)
+    return _fixedpoint_variables(env), info
+end
+
+"""Select the independent variables of a CTMRG fixed point."""
+_fixedpoint_variables(env::AbstractCTMRGEnv) = env
+_fixedpoint_variables(env::C4vCTMRGEnv) = (only(env.corners), env.edges[NORTH])
+
 # compute the CTMRG gradient through fixed-point differentiation
 function _rrule(
         gradmode::FixedPointGradient,
         config::RuleConfig,
-        ::typeof(MPSKit.leading_boundary),
+        ::Union{typeof(leading_boundary), typeof(_c4v_boundary)},
         envinit::AbstractCTMRGEnv,
         state,
         alg::CTMRGAlgorithm;
@@ -221,37 +243,63 @@ function _rrule(
     )
     _check_algorithm_combination(alg, gradmode)
 
-    env, = leading_boundary(envinit, state, alg; allocator)
+    env, info = leading_boundary(envinit, state, alg; allocator)
+    x = _fixedpoint_variables(env)
 
     # prepare iterating function corresponding to a single gauge-fixed CTMRG iteration
     alg_fixed = _set_fixed_truncation(alg, env) # fix spaces during differentiation
-    alg_gauge = _scrambling_env_gauge(alg) # select appropriate gauge-fixing algorithm
-    env_conv, info = ctmrg_iteration(InfiniteSquareNetwork(state), env, alg_fixed, allocator)
-    signs, = compute_gauge_fix_gauge(env_conv, env, alg_gauge, allocator)
-    # `p` for state, `x` for environment
-    function gauge_fixed_iteration(p, x)
-        # fix global phases relative to the fixed point inside the iteration
-        return fix_global_phases(
-            fix_relative_phases(ctmrg_iteration(InfiniteSquareNetwork(p), x, alg_fixed, allocator)[1], signs, allocator),
-            env
-        )
+    gauge_fixed_iteration(p, y) = _gauge_fixed_iteration(InfiniteSquareNetwork(p), y, x, alg_fixed, allocator)
+    _, pullback = rrule_via_ad(config, gauge_fixed_iteration, state, x)
+    function ∂f(y)
+        _, dp, dx = pullback(y)
+        return NoTangent(), dp::typeof(state), _fixedpoint_vector(x, dx)::typeof(y)
     end
-    # prepare its pullback
-    _, pullback = rrule_via_ad(config, gauge_fixed_iteration, state, env)
-    ∂f(y)::Tuple{Any, typeof(state), typeof(env)} = pullback(y)
 
     # TODO: try partial-argument VJPs after Enzyme support is added.
     # fₚ = Base.Fix1(gauge_fixed_iteration, state) # fix state `p`
-    # fₓ = Base.Fix2(gauge_fixed_iteration, env)   # fix environment `x`
+    # fₓ = Base.Fix2(gauge_fixed_iteration, x)     # fix environment `x`
 
-    function leading_boundary_fixed_pullback((Δenv′, Δinfo))
-        Δenv = unthunk(Δenv′)
-        # evaluate the fixed-point gradient
-        ∂E∂env = fixedpoint_gradient(Δenv, ∂f, Δenv, gradmode.solver_alg)
-        return NoTangent(), ZeroTangent(), ∂E∂env, NoTangent()
+    function leading_boundary_fixed_pullback((Δx′, _))
+        Δx = unthunk(Δx′)
+        Δx isa AbstractZero && return NoTangent(), ZeroTangent(), Δx, NoTangent()
+        b = _fixedpoint_vector(x, Δx)
+        ∂E∂p = fixedpoint_gradient(b, ∂f, b, gradmode.solver_alg)
+        return NoTangent(), ZeroTangent(), ∂E∂p, NoTangent()
     end
 
-    return (env, info), leading_boundary_fixed_pullback
+    return (x, info), leading_boundary_fixed_pullback
+end
+
+"""Freeze the bond gauges of one CTMRG sweep while differentiating the global phases."""
+function _gauge_fixed_iteration(network, env::AbstractCTMRGEnv, ref, alg, allocator)
+    env′, = ctmrg_iteration(network, env, alg, allocator)
+    signs = ignore_derivatives() do
+        return _checked_relative_phases(env′, ref, _scrambling_env_gauge(alg), allocator)
+    end
+    return fix_global_phases(fix_relative_phases(env′, signs, allocator), ref)
+end
+
+"""Gauge-fix the independent C₄ᵥ corner and edge using their shared bond gauge."""
+function _gauge_fixed_iteration(network, (c, e)::Tuple, (C, E)::Tuple, alg::C4vCTMRG, allocator)
+    (c′, e′), = _c4v_iteration(network, c, e, alg, allocator)
+    σ = ignore_derivatives() do
+        space(c′) == space(C) && space(e′) == space(E) ||
+            throw(ArgumentError("Spaces of envfinal and envprev are not the same"))
+        return _c4v_bond_gauge(e′, E, allocator)
+    end
+    cf = fix_gauge_corner(c′, σ, σ, allocator)
+    ef = fix_gauge_edge(e′, σ, σ, allocator)
+    return cf * inv(dot(C, cf)), ef * inv(dot(E, ef))
+end
+
+"""Materialize the solver vector, including any unused C₄ᵥ components."""
+_fixedpoint_vector(env::AbstractCTMRGEnv, Δenv) = Δenv
+function _fixedpoint_vector((C, E)::Tuple, Δ)
+    dc, de = _entry_tangent(Δ, 1), _entry_tangent(Δ, 2)
+    isnothing(dc) && (dc = zerovector(C))
+    isnothing(de) && (de = zerovector(E))
+    # VectorInterface tuples need a common scalar type even for a real diagonal corner.
+    return (scalartype(E) <: Complex ? complex(dc) : dc, de)
 end
 
 @doc raw"""
@@ -305,7 +353,7 @@ function fixedpoint_gradient(∂E∂x, ∂f, y₀, alg::ManualIter)
     _, dx, dy = ∂f(y)
     ϵ = 1.0
     for i in 1:(alg.maxiter)
-        y′ = ∂E∂x + dy
+        y′ = VI.add(∂E∂x, dy)
         _, dxnew, dy = ∂f(y′)
         ϵnew = norm(dxnew - dx)
         Δϵ = ϵ - ϵnew

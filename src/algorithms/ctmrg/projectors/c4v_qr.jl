@@ -44,8 +44,8 @@ Compute the column-enlarged northwest corner for C₄ᵥ QR-CTMRG.
     ↓   |   
 ```
 """
-function c4v_enlarge(network, env, ::C4vQRProjector, allocator)
-    return TensorMap(ColumnEnlargedCorner(env, (NORTHWEST, 1, 1)), allocator)
+function c4v_enlarge(network, C, E, Ew, ::C4vQRProjector, allocator)
+    return column_enlarge_northwest_corner(C, E, allocator)
 end
 
 """
