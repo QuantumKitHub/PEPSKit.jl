@@ -62,9 +62,7 @@ function ctmrg_iteration(network, env::CTMRGEnv, alg::SequentialCTMRG, allocator
     for _ in 1:4 # rotate
         for col in 1:size(network, 2) # left move column-wise
             env, info = ctmrg_leftmove(col, network, env, alg, allocator)
-            ignore_derivatives() do
-                truncation_error = max(truncation_error, info.truncation_error)
-            end
+            truncation_error = max(truncation_error, ignore_derivatives(info.truncation_error))
         end
         network = rotate_north(network, EAST)
         env = rotate_north(env, EAST)
